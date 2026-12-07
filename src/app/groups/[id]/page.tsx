@@ -4,6 +4,7 @@ import { connection } from "next/server";
 import { notFound } from "next/navigation";
 import { loadThread } from "@/lib/data";
 import { AutoRefresh } from "../../ui/auto-refresh";
+import { requireUser } from "@/lib/auth";
 
 export default function GroupPage({ params }: { params: Promise<{ id: string }> }) {
   return (
@@ -16,6 +17,7 @@ export default function GroupPage({ params }: { params: Promise<{ id: string }> 
 async function Thread({ params }: { params: Promise<{ id: string }> }) {
   await connection();
   const { id } = await params;
+  await requireUser(`/groups/${id}`);
   const t = await loadThread(id);
   if (!t) notFound();
 

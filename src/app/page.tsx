@@ -4,6 +4,7 @@ import { connection } from "next/server";
 import { triage, type Severity } from "@/lib/triage";
 import { loadGroups } from "@/lib/data";
 import { AutoRefresh } from "./ui/auto-refresh";
+import { requireUser } from "@/lib/auth";
 
 const rank: Record<Severity, number> = { critical: 0, warning: 1, ok: 2 };
 const badge: Record<Severity, string> = {
@@ -23,6 +24,7 @@ export default function Home() {
 
 async function Board() {
   await connection(); // always fetch fresh data on each request
+  await requireUser("/");
   const { groups: raw, live, error } = await loadGroups();
   const groups = raw.map(triage).sort(
     (a, b) => rank[a.severity] - rank[b.severity] || b.waitingMinutes - a.waitingMinutes,

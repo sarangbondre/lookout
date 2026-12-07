@@ -27,7 +27,7 @@ function Step({ n, title, state, children }: { n: number; title: string; state: 
 }
 
 export function ConnectPanel() {
-  const { data, reachable, act } = useConnector(2000);
+  const { data, running, loaded, setupMissing, act } = useConnector(2000);
   const [busy, setBusy] = useState<"sync" | "relink" | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -37,7 +37,8 @@ export function ConnectPanel() {
     setNotice(null);
     try {
       const r = await act(a);
-      setNotice(a === "sync" ? `Synced ${r.groups ?? 0} groups.` : "Old link removed. A new QR code will appear in a few seconds.");
+      if (r.queued) setNotice(a === "sync" ? "Sync requested. The connector picks it up within a few seconds." : "Unlinking. A new QR code appears in a few seconds.");
+      else setNotice(a === "sync" ? `Synced ${r.groups ?? 0} groups.` : "Old link removed. A new QR code appears in a few seconds.");
     } catch (e) {
       setNotice(e instanceof Error ? e.message : String(e));
     } finally {
@@ -45,29 +46,41 @@ export function ConnectPanel() {
     }
   };
 
-  const running = reachable === true;
-  const linked = data?.status === "connected";
+  const linked = running && data?.status === "connected";
   const synced = linked && !!data?.lastSyncAt;
   const s1: StepState = running ? "done" : "current";
   const s2: StepState = linked ? "done" : running ? "current" : "todo";
   const s3: StepState = synced ? "done" : linked ? "current" : "todo";
+  const lastCmd = data?.commands?.[0];
 
   return (
-    <main className="mx-auto grid max-w-5xl gap-6 p-6 text-slate-900 md:grid-cols-[1fr_1fr]">
+    <main className="mx-auto grid w-full max-w-5xl gap-6 p-6 text-slate-900 md:grid-cols-[1fr_1fr]">
       <section>
         <h1 className="text-2xl font-semibold">Connect WhatsApp</h1>
         <p className="mb-6 text-slate-500">Link the company number once; GroupWatch then keeps your groups in sync.</p>
 
+        {setupMissing && (
+          <p className="mb-4 rounded-md bg-amber-50 p-3 text-sm text-amber-800">
+            One-time setup: run <code>supabase/002_cloud.sql</code> in the Supabase SQL Editor so this page can see the
+            connector wherever it runs.
+          </p>
+        )}
+
         <ol>
-          <Step n={1} title="Start GroupWatch" state={s1}>
-            {reachable === null && "Checking..."}
-            {reachable === false && (
+          <Step n={1} title="Connector running" state={s1}>
+            {!loaded && "Checking..."}
+            {loaded && !running && (
               <>
-                The connector isn&apos;t running. Double-click <b>GroupWatch</b> on your Desktop (or run
-                <code className="mx-1 rounded bg-slate-100 px-1">GroupWatch.command</code>) and keep its window open.
+                The WhatsApp connector isn&apos;t running. On the Mac: double-click <b>GroupWatch</b> on the Desktop. In
+                the cloud: open the <b>connector</b> service on Railway and check it&apos;s deployed and running.
               </>
             )}
-            {running && <>Connector running{data?.label ? ` for “${data.label}”` : ""}.</>}
+            {running && (
+              <>
+                Running{data?.host ? ` on ${data.host}` : ""}
+                {data?.label ? ` for “${data.label}”` : ""}.
+              </>
+            )}
           </Step>
 
           <Step n={2} title="Scan the QR code with the company phone" state={s2}>
@@ -91,10 +104,9 @@ export function ConnectPanel() {
                   ? "Syncing..."
                   : synced
                     ? `${data?.groups.length ?? 0} groups synced ${ago(data?.lastSyncAt ?? null)}.`
-                    : "Fetching your groups..."}
-                {" "}
+                    : "Fetching your groups..."}{" "}
                 {data?.messagesStored
-                  ? `${data.messagesStored} new messages saved, last ${ago(data.lastMessageAt)}.`
+                  ? `${data.messagesStored} new messages saved since start, last ${ago(data.lastMessageAt)}.`
                   : "No new messages yet. Send one in a group to test."}
               </>
             )}
@@ -115,7 +127,7 @@ export function ConnectPanel() {
             disabled={!linked || busy !== null}
             className="rounded-md border border-slate-300 px-4 py-2 text-sm hover:bg-slate-50 disabled:opacity-40"
           >
-            {busy === "sync" ? "Syncing..." : "Sync groups now"}
+            {busy === "sync" ? "Requesting..." : "Sync groups now"}
           </button>
           <button
             onClick={() => run("relink")}
@@ -126,13 +138,18 @@ export function ConnectPanel() {
           </button>
         </div>
         {notice && <p className="mt-3 text-sm text-slate-600">{notice}</p>}
-        {data?.lastError && <p className="mt-3 text-sm text-red-600">Last problem: {data.lastError}</p>}
+        {lastCmd?.result && lastCmd.result !== "running" && (
+          <p className="mt-1 text-xs text-slate-400">
+            Last request: {lastCmd.result} ({ago(lastCmd.done_at)})
+          </p>
+        )}
+        {running && data?.lastError && <p className="mt-3 text-sm text-red-600">Last problem: {data.lastError}</p>}
       </section>
 
       <section className="rounded-xl border border-slate-200 bg-white p-6">
         {!running && (
           <div className="flex h-full min-h-72 items-center justify-center text-center text-slate-400">
-            Start GroupWatch to see the QR code here.
+            {loaded ? "Start the connector to see the QR code here." : "Checking..."}
           </div>
         )}
         {running && data?.status === "qr" && data.qrSvg && (
@@ -144,7 +161,7 @@ export function ConnectPanel() {
             <p className="mt-3 text-xs text-slate-500">The code refreshes by itself about every 20 seconds.</p>
           </div>
         )}
-        {running && !linked && data?.status !== "qr" && (
+        {running && !linked && !(data?.status === "qr" && data.qrSvg) && (
           <div className="flex h-full min-h-72 items-center justify-center text-slate-400">Getting a QR code from WhatsApp...</div>
         )}
         {linked && (
@@ -170,7 +187,7 @@ export function ConnectPanel() {
           </div>
         )}
 
-        {running && !!data?.log.length && (
+        {running && !!data?.log?.length && (
           <details className="mt-6 text-xs text-slate-500">
             <summary className="cursor-pointer">Activity</summary>
             <ul className="mt-2 space-y-1 font-mono">

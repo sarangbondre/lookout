@@ -1,20 +1,23 @@
 // GroupWatch WhatsApp connector.
 // Logs in via QR, syncs all groups, and stores every message in Supabase.
-// Also runs a small control server on http://127.0.0.1:3001 that the dashboard's
-// Connect page uses to show the QR code, the link status, and to relink or sync.
+// Runs the same on your Mac or on a cloud host (Railway): the WhatsApp login, the live
+// status/QR code and the Connect-page buttons all go through Supabase.
 // Run: node --env-file=.env index.mjs   (or double-click GroupWatch.command)
 import makeWASocket, {
   useMultiFileAuthState,
+  migrateAuthState,
   DisconnectReason,
   fetchLatestBaileysVersion,
 } from "@whiskeysockets/baileys";
 import { createClient } from "@supabase/supabase-js";
 import qrcode from "qrcode-terminal";
 import pino from "pino";
+import os from "node:os";
 import { runAlerts } from "./alerts.mjs";
 import { writeQrFile, clearQrFile, qrSvg } from "./qr-file.mjs";
 import { startControlServer } from "./control.mjs";
-import { appendFileSync, rmSync } from "node:fs";
+import { useSupabaseAuthState, clearSupabaseAuthState } from "./supabase-auth-state.mjs";
+import { appendFileSync, existsSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -25,16 +28,18 @@ const {
   SUPABASE_SERVICE_KEY,
   NUMBER_LABEL = "Primary",
   ALERTS_ENABLED,
-  CONTROL_PORT = "3001",
+  CONTROL_PORT, // optional local control server (off unless set)
+  AUTH_STORE = "supabase", // "supabase" (default) or "files"
 } = process.env;
 if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) {
-  console.error("Set SUPABASE_URL and SUPABASE_SERVICE_KEY in connector/.env");
+  console.error("Set SUPABASE_URL and SUPABASE_SERVICE_KEY (in connector/.env, or in your host's settings)");
   process.exit(1);
 }
-const db = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
+const db = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, { auth: { persistSession: false } });
 const log = pino({ level: "warn" });
+const HOST = process.env.RAILWAY_SERVICE_NAME ? `Railway (${process.env.RAILWAY_ENVIRONMENT_NAME ?? "cloud"})` : os.hostname();
 
-// ---------- Logging: mirror everything to connector.log, keep a short tail for the UI ----------
+// ---------- Logging: console + connector.log, and a short tail for the Connect page ----------
 const LOG_FILE = path.join(HERE, "connector.log");
 const recent = [];
 for (const level of ["log", "error"]) {
@@ -45,27 +50,21 @@ for (const level of ["log", "error"]) {
       .map((a) => (a instanceof Error ? a.stack : typeof a === "string" ? a : JSON.stringify(a)))
       .join(" ");
     if (line.length >= 2000) return; // skip the big terminal QR drawing
-    const stamped = `${new Date().toISOString()} ${level.toUpperCase()} ${line}`;
-    try { appendFileSync(LOG_FILE, stamped + "\n"); } catch {}
+    try { appendFileSync(LOG_FILE, `${new Date().toISOString()} ${level.toUpperCase()} ${line}\n`); } catch {}
     recent.push({ at: new Date().toISOString(), level, text: line.split("\n")[0] });
     if (recent.length > 30) recent.shift();
+    publish();
   };
 }
-process.on("unhandledRejection", (e) => console.error("Unexpected error (kept running):", e?.stack ?? e));
-process.on("uncaughtException", (e) => console.error("Unexpected error (kept running):", e?.stack ?? e));
-process.on("SIGINT", () => { console.log("Stopped (Ctrl+C)"); process.exit(0); });
-process.on("SIGTERM", () => { console.log("Stopped"); process.exit(0); });
-process.on("SIGHUP", () => { console.log("Stopped (Terminal window closed)"); process.exit(0); });
-process.on("exit", (code) => { try { appendFileSync(LOG_FILE, `${new Date().toISOString()} EXIT code ${code}\n`); } catch {} });
 
 // ---------- State shown on the Connect page ----------
 const state = {
-  status: "starting", // starting | qr | connecting | connected | reconnecting | logged_out
-  qr: null, // latest QR text
+  status: "starting", // starting | qr | connecting | connected | reconnecting | logged_out | offline
+  qr: null,
   qrAt: null,
   phone: null,
   connectedAt: null,
-  groups: [], // [{ name, id }]
+  groups: [], // [{ id, name }]
   lastSyncAt: null,
   syncing: false,
   messagesStored: 0,
@@ -73,11 +72,99 @@ const state = {
   lastError: null,
 };
 
+let cloud = false; // true once the 002_cloud.sql tables are present
+let publishTimer = null;
+function publish() {
+  if (!cloud || publishTimer) return;
+  publishTimer = setTimeout(() => { publishTimer = null; publishNow().catch(() => {}); }, 400);
+}
+async function publishNow() {
+  if (!cloud) return;
+  const row = {
+    id: 1,
+    status: state.status,
+    qr: state.status === "qr" && state.qr ? qrSvg(state.qr, 6, 2) : null,
+    qr_at: state.qrAt,
+    phone: state.phone,
+    label: NUMBER_LABEL,
+    connected_at: state.connectedAt,
+    groups: state.groups,
+    last_sync_at: state.lastSyncAt,
+    syncing: state.syncing,
+    messages_stored: state.messagesStored,
+    last_message_at: state.lastMessageAt,
+    last_error: state.lastError,
+    log: recent.slice(-12),
+    host: HOST,
+    heartbeat_at: new Date().toISOString(),
+  };
+  const { error } = await db.from("connector_status").upsert(row, { onConflict: "id" });
+  if (error) process.stderr.write(`status publish failed: ${error.message}\n`);
+}
+function setState(patch) {
+  Object.assign(state, patch);
+  publish();
+}
+
+// ---------- Shutdown: tell the dashboard we're offline ----------
+let stopping = false;
+async function shutdown(reason, code = 0) {
+  if (stopping) return;
+  stopping = true;
+  console.log(reason);
+  state.status = "offline";
+  state.qr = null;
+  await Promise.race([publishNow().catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
+  process.exit(code);
+}
+process.on("unhandledRejection", (e) => console.error("Unexpected error (kept running):", e?.stack ?? e));
+process.on("uncaughtException", (e) => console.error("Unexpected error (kept running):", e?.stack ?? e));
+process.on("SIGINT", () => shutdown("Stopped (Ctrl+C)"));
+process.on("SIGTERM", () => shutdown("Stopped"));
+process.on("SIGHUP", () => shutdown("Stopped (Terminal window closed)"));
+process.on("exit", (code) => { try { appendFileSync(LOG_FILE, `${new Date().toISOString()} EXIT code ${code}\n`); } catch {} });
+
+// ---------- WhatsApp login storage ----------
+async function detectCloudTables() {
+  const checks = await Promise.all(
+    ["wa_session", "connector_status", "connector_commands"].map((t) => db.from(t).select("*", { head: true, count: "exact" }).limit(1)),
+  );
+  const missing = checks.find((c) => c.error);
+  if (missing) {
+    console.error(
+      `Cloud tables not found (${missing.error.message}). Run supabase/002_cloud.sql in the Supabase SQL Editor. ` +
+        "Until then the login is kept on this machine and the hosted Connect page can't see this connector.",
+    );
+    return false;
+  }
+  return true;
+}
+
+async function openAuthStore() {
+  if (AUTH_STORE === "files" || !cloud) {
+    const { state: auth, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+    return { auth, saveCreds, clear: async () => rmSync(AUTH_DIR, { recursive: true, force: true }) };
+  }
+  const store = await useSupabaseAuthState(db);
+  // First run in the cloud setup: copy an existing login from this machine so no rescan is needed.
+  if (!store.state.creds.me && existsSync(path.join(AUTH_DIR, "creds.json"))) {
+    console.log("Moving the existing WhatsApp login from this Mac into Supabase...");
+    const local = await useMultiFileAuthState(AUTH_DIR);
+    const result = await migrateAuthState({ from: local.state, to: store.state, verify: false, skipExisting: false });
+    await store.saveCreds();
+    const copied = Object.values(result.counts).reduce((a, b) => a + b, 0);
+    console.log(`Login moved (${copied} keys). The phone stays linked.`);
+  }
+  return { auth: store.state, saveCreds: store.saveCreds, clear: () => clearSupabaseAuthState(db) };
+}
+
+// ---------- Groups and messages ----------
 const digits = (jid = "") => jid.split("@")[0].split(":")[0];
 let numberId = null;
 let teamPhones = new Set();
 const groupIds = new Map(); // wa_group_id -> groups.id
 let sock = null;
+let store = null;
 let generation = 0; // bumps on every (re)start so stale sockets are ignored
 let alertTimer = null;
 let syncTimer = null;
@@ -94,18 +181,26 @@ async function loadTeam() {
   teamPhones = new Set((data ?? []).map((t) => t.phone.replace(/\D/g, "")));
 }
 
-async function setStatus(status, phone) {
+async function setNumberStatus(status, phone) {
   const row = { label: NUMBER_LABEL, status, ...(phone ? { phone } : {}) };
   if (numberId) {
     await db.from("wa_numbers").update(row).eq("id", numberId);
   } else {
-    const { data } = await db.from("wa_numbers").insert(row).select("id").single();
-    numberId = data?.id ?? null;
+    const { data: existing } = await db.from("wa_numbers").select("id").eq("label", NUMBER_LABEL).limit(1).maybeSingle();
+    if (existing) {
+      numberId = existing.id;
+      await db.from("wa_numbers").update(row).eq("id", numberId);
+    } else {
+      const { data } = await db.from("wa_numbers").insert(row).select("id").single();
+      numberId = data?.id ?? null;
+    }
   }
 }
-const saveStatus = (s, phone) => setStatus(s, phone).catch((e) => console.error("status update failed:", e.message));
+const saveNumberStatus = (s, phone) =>
+  setNumberStatus(s, phone).catch((e) => console.error("status update failed:", e.message));
 
-async function syncGroups(s = sock, { manual = false } = {}) {
+async function syncGroups({ manual = false } = {}) {
+  const s = sock;
   if (!s || state.status !== "connected") throw new Error("WhatsApp is not connected yet");
   const now = Date.now();
   if (now < syncPausedUntil)
@@ -113,7 +208,7 @@ async function syncGroups(s = sock, { manual = false } = {}) {
   if (manual && now - lastSyncStarted < MIN_MANUAL_SYNC_MS) throw new Error("Just synced; try again in a few seconds");
   if (state.syncing) throw new Error("A sync is already running");
   lastSyncStarted = now;
-  state.syncing = true;
+  setState({ syncing: true });
   try {
     const all = await s.groupFetchAllParticipating();
     const rows = Object.values(all).map((g) => ({ wa_number_id: numberId, wa_group_id: g.id, name: g.subject }));
@@ -129,11 +224,13 @@ async function syncGroups(s = sock, { manual = false } = {}) {
         if (id && known.get(g.id) !== g.subject) await db.from("groups").update({ name: g.subject }).eq("id", id);
       }
     }
-    state.groups = Object.values(all)
-      .map((g) => ({ id: groupIds.get(g.id) ?? null, name: g.subject }))
-      .sort((a, b) => a.name.localeCompare(b.name));
-    state.lastSyncAt = new Date().toISOString();
-    state.lastError = null;
+    setState({
+      groups: Object.values(all)
+        .map((g) => ({ id: groupIds.get(g.id) ?? null, name: g.subject }))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+      lastSyncAt: new Date().toISOString(),
+      lastError: null,
+    });
     console.log(`Synced ${rows.length} groups`);
     return rows.length;
   } catch (e) {
@@ -143,7 +240,7 @@ async function syncGroups(s = sock, { manual = false } = {}) {
     }
     throw e;
   } finally {
-    state.syncing = false;
+    setState({ syncing: false });
   }
 }
 
@@ -152,22 +249,22 @@ function scheduleSync(delay = 5000) {
   clearTimeout(syncTimer);
   const wait = Math.max(delay, lastSyncStarted + MIN_AUTO_SYNC_MS - Date.now(), syncPausedUntil - Date.now());
   syncTimer = setTimeout(
-    () => syncGroups().catch((e) => { state.lastError = e.message; console.error("group sync failed:", e.message); }),
+    () => syncGroups().catch((e) => { setState({ lastError: e.message }); console.error("group sync failed:", e.message); }),
     wait,
   );
 }
 
-// Group renames arrive as groups.update events. Note: fetching the group list makes the
-// library emit groups.update for every group, so this must NOT trigger another fetch.
+// Group renames arrive as groups.update events. Fetching the group list makes the library
+// emit groups.update for every group, so this must NOT trigger another fetch.
 async function applyGroupUpdates(updates) {
   for (const u of updates) {
     if (!u?.id || typeof u.subject !== "string") continue;
-    const known = state.groups.find((g) => g.id && groupIds.get(u.id) === g.id);
-    if (known && known.name === u.subject) continue;
     const id = groupIds.get(u.id);
     if (!id) continue; // unknown group: the next sync picks it up
+    const known = state.groups.find((g) => g.id === id);
+    if (known && known.name === u.subject) continue;
     await db.from("groups").update({ name: u.subject }).eq("id", id);
-    if (known) known.name = u.subject;
+    if (known) { known.name = u.subject; publish(); }
   }
 }
 
@@ -222,14 +319,15 @@ async function storeMessage(s, m) {
     { onConflict: "wa_message_id", ignoreDuplicates: true },
   );
   if (error) {
-    state.lastError = `Saving a message failed: ${error.message}`;
+    setState({ lastError: `Saving a message failed: ${error.message}` });
     console.error("store failed:", error.message);
     return;
   }
-  state.messagesStored += 1;
-  state.lastMessageAt = new Date().toISOString();
+  setState({ messagesStored: state.messagesStored + 1, lastMessageAt: new Date().toISOString() });
+  console.log(`Saved a ${isTeam ? "team" : "client"} message`);
 }
 
+// ---------- Connection lifecycle ----------
 function stopSocket() {
   clearInterval(alertTimer);
   clearTimeout(syncTimer);
@@ -240,17 +338,17 @@ function stopSocket() {
   try { old?.end(undefined); } catch {}
 }
 
-function wipeLogin() {
-  rmSync(AUTH_DIR, { recursive: true, force: true });
-  state.phone = null;
-  state.groups = [];
-  state.connectedAt = null;
+async function forgetLogin() {
+  await store?.clear().catch((e) => console.error(e.message));
+  rmSync(AUTH_DIR, { recursive: true, force: true }); // never re-import a dead local login
+  store = null;
+  setState({ phone: null, groups: [], connectedAt: null, qr: null });
 }
 
 function restart(delay = 3000) {
   clearTimeout(restartTimer);
   restartTimer = setTimeout(() => start().catch((e) => {
-    state.lastError = e.message;
+    setState({ lastError: e.message });
     console.error("restart failed:", e.message);
     restart(5000);
   }), delay);
@@ -259,37 +357,36 @@ function restart(delay = 3000) {
 async function start() {
   stopSocket();
   const gen = ++generation;
-  state.status = "connecting";
-  state.qr = null;
+  setState({ status: "connecting", qr: null });
   await loadTeam().catch((e) => console.error("team load failed:", e.message));
-  const { state: auth, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+  store ??= await openAuthStore();
   const { version } = await fetchLatestBaileysVersion();
   if (gen !== generation) return; // a newer start took over
-  const s = makeWASocket({ version, auth, logger: log, syncFullHistory: false });
+  const s = makeWASocket({ version, auth: store.auth, logger: log, syncFullHistory: false });
   sock = s;
 
-  s.ev.on("creds.update", saveCreds);
+  s.ev.on("creds.update", () => store?.saveCreds().catch((e) => console.error(e.message)));
 
   s.ev.on("connection.update", async ({ connection, lastDisconnect, qr }) => {
     if (gen !== generation) return;
     if (qr) {
-      state.status = "qr";
-      state.qr = qr;
-      state.qrAt = new Date().toISOString();
-      console.log("New QR code ready: scan it on the Connect page (http://localhost:3000/connect)");
-      qrcode.generate(qr, { small: true });
-      writeQrFile(qr);
-      await saveStatus("qr");
+      setState({ status: "qr", qr, qrAt: new Date().toISOString() });
+      console.log("New QR code ready: scan it on the Connect page");
+      if (process.stdout.isTTY) qrcode.generate(qr, { small: true });
+      try { writeQrFile(qr); } catch {}
+      await saveNumberStatus("qr");
     }
     if (connection === "open") {
-      state.status = "connected";
-      state.qr = null;
-      state.phone = digits(s.user?.id);
-      state.connectedAt = new Date().toISOString();
-      state.lastError = null;
+      setState({
+        status: "connected",
+        qr: null,
+        phone: digits(s.user?.id),
+        connectedAt: new Date().toISOString(),
+        lastError: null,
+      });
       console.log("Connected");
-      clearQrFile();
-      await saveStatus("connected", state.phone);
+      try { clearQrFile(); } catch {}
+      await saveNumberStatus("connected", state.phone);
       scheduleSync(1000);
       if (ALERTS_ENABLED === "true") {
         clearInterval(alertTimer);
@@ -304,13 +401,13 @@ async function start() {
       if (code === DisconnectReason.loggedOut) {
         // The phone removed this device. Forget the old login and show a fresh QR code.
         console.log("This device was removed from the phone. Clearing the old login and making a new QR code.");
-        state.status = "logged_out";
-        await saveStatus("disconnected");
-        wipeLogin();
+        setState({ status: "logged_out" });
+        await saveNumberStatus("disconnected");
+        await forgetLogin();
         restart(1500);
         return;
       }
-      state.status = "reconnecting";
+      setState({ status: "reconnecting" });
       restart(3000);
     }
   });
@@ -325,7 +422,7 @@ async function start() {
   teamTimer = setInterval(() => loadTeam().catch(() => {}), 5 * 60 * 1000);
 }
 
-// ---------- Actions for the Connect page ----------
+// ---------- Actions (Connect page buttons) ----------
 const actions = {
   status: () => ({
     status: state.status,
@@ -342,7 +439,7 @@ const actions = {
     label: NUMBER_LABEL,
     log: recent.slice(-12),
   }),
-  sync: async () => ({ groups: await syncGroups(sock, { manual: true }) }),
+  sync: async () => ({ groups: await syncGroups({ manual: true }) }),
   relink: async () => {
     // Log this device out (if linked), forget the login, and show a fresh QR code.
     console.log("Relink requested from the Connect page");
@@ -350,18 +447,79 @@ const actions = {
     generation++; // ignore events from the old socket
     try { if (s && state.status === "connected") await s.logout(); } catch {}
     stopSocket();
-    wipeLogin();
-    await saveStatus("disconnected");
-    state.status = "starting";
+    await forgetLogin();
+    await saveNumberStatus("disconnected");
+    setState({ status: "starting" });
     restart(500);
     return { ok: true };
   },
 };
 
-startControlServer(Number(CONTROL_PORT), actions);
-console.log("Connector starting");
+// Commands queued by the dashboard (works wherever the connector runs).
+let polling = false;
+async function pollCommands() {
+  if (!cloud || polling) return;
+  polling = true;
+  try {
+    const { data, error } = await db
+      .from("connector_commands")
+      .select("id, action")
+      .is("done_at", null)
+      .order("created_at")
+      .limit(5);
+    if (error) return;
+    for (const cmd of data ?? []) {
+      // Claim it first so a command never runs twice.
+      const { data: claimed } = await db
+        .from("connector_commands")
+        .update({ done_at: new Date().toISOString(), result: "running" })
+        .eq("id", cmd.id)
+        .is("done_at", null)
+        .select("id");
+      if (!claimed?.length) continue;
+      let result;
+      try {
+        const r = await actions[cmd.action]?.();
+        result = cmd.action === "sync" ? `Synced ${r?.groups ?? 0} groups` : "Old link removed; new QR code coming";
+      } catch (e) {
+        result = `Failed: ${e.message}`;
+      }
+      await db.from("connector_commands").update({ result, done_at: new Date().toISOString() }).eq("id", cmd.id);
+    }
+  } finally {
+    polling = false;
+  }
+}
+
+// ---------- Boot ----------
+console.log(`Connector starting on ${HOST}`);
+if (CONTROL_PORT) startControlServer(Number(CONTROL_PORT), actions);
+cloud = await detectCloudTables().catch(() => false);
+
+// Only one connector may use the WhatsApp login at a time (two would knock each other off).
+async function otherConnectorAlive() {
+  const { data } = await db.from("connector_status").select("status, host, heartbeat_at").eq("id", 1).maybeSingle();
+  if (!data?.heartbeat_at || data.status === "offline" || data.host === HOST) return null;
+  return Date.now() - new Date(data.heartbeat_at).getTime() < 45 * 1000 ? data.host : null;
+}
+if (cloud && process.env.ALLOW_SECOND_CONNECTOR !== "true") {
+  for (;;) {
+    const other = await otherConnectorAlive().catch(() => null);
+    if (!other) break;
+    console.error(`Another connector is already running on ${other}. Waiting for it to stop (checking every 30s)...`);
+    await new Promise((r) => setTimeout(r, 30 * 1000));
+  }
+}
+
+if (cloud) {
+  // Old commands from before this start are stale: drop them.
+  await db.from("connector_commands").update({ done_at: new Date().toISOString(), result: "Skipped (connector restarted)" }).is("done_at", null);
+  setInterval(() => publishNow().catch(() => {}), 10 * 1000); // heartbeat
+  setInterval(() => pollCommands().catch(() => {}), 3 * 1000);
+  publish();
+}
 start().catch((e) => {
-  state.lastError = e.message;
+  setState({ lastError: e.message });
   console.error("Start failed:", e?.stack ?? e);
   restart(5000);
 });

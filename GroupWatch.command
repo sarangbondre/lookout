@@ -43,7 +43,7 @@ cleanup() {
 trap cleanup EXIT INT TERM HUP
 
 echo "Starting the WhatsApp connector..."
-( cd connector && exec "$NODE" --env-file=.env index.mjs ) &
+( cd connector && CONTROL_PORT=3001 exec "$NODE" --env-file=.env index.mjs ) &
 CONNECTOR_PID=$!
 
 echo "Starting the dashboard..."

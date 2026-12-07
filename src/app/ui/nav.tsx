@@ -2,16 +2,22 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { logout } from "../login/actions";
 import { useConnector } from "./use-connector";
 
-// Top bar on every page: navigation plus a live WhatsApp link indicator.
+// Top bar on every page: navigation, live WhatsApp link indicator, sign out.
 export function Nav() {
   const path = usePathname();
-  const { data, reachable } = useConnector(5000);
+  if (path === "/login") return null;
+  return <Bar path={path} />;
+}
+
+function Bar({ path }: { path: string }) {
+  const { data, running, loaded } = useConnector(10000);
 
   let dot = "bg-slate-300";
   let text = "Checking WhatsApp...";
-  if (reachable === false) {
+  if (loaded && !running) {
     dot = "bg-red-500";
     text = "Connector not running";
   } else if (data?.status === "connected") {
@@ -38,32 +44,39 @@ export function Nav() {
 
   return (
     <>
-    <header className="border-b border-slate-200 bg-white">
-      <div className="mx-auto flex max-w-5xl items-center gap-2 px-6 py-3">
-        <span className="mr-4 font-semibold text-slate-900">GroupWatch</span>
-        {tab("/", "Dashboard")}
-        {tab("/connect", "Connect WhatsApp")}
-        <Link
-          href="/connect"
-          className="ml-auto flex items-center gap-2 rounded-full border border-slate-200 px-3 py-1 text-xs text-slate-600 hover:bg-slate-50"
-        >
-          <span className={`h-2 w-2 rounded-full ${dot}`} />
-          {text}
-        </Link>
-      </div>
-    </header>
-    {reachable === false && (
-      <div className="bg-red-600 px-6 py-2 text-center text-sm text-white">
-        New WhatsApp messages are not coming in: the connector is not running. Double-click <b>GroupWatch</b> on
-        your Desktop to start it.
-      </div>
-    )}
-    {data && data.status !== "connected" && (
-      <div className="bg-amber-500 px-6 py-2 text-center text-sm text-white">
-        WhatsApp is not linked right now, so new messages are not coming in.{" "}
-        <Link href="/connect" className="underline">Open Connect WhatsApp</Link>
-      </div>
-    )}
+      <header className="border-b border-slate-200 bg-white">
+        <div className="mx-auto flex max-w-5xl items-center gap-2 px-6 py-3">
+          <span className="mr-4 font-semibold text-slate-900">GroupWatch</span>
+          {tab("/", "Dashboard")}
+          {tab("/connect", "Connect WhatsApp")}
+          <Link
+            href="/connect"
+            className="ml-auto flex items-center gap-2 rounded-full border border-slate-200 px-3 py-1 text-xs text-slate-600 hover:bg-slate-50"
+          >
+            <span className={`h-2 w-2 rounded-full ${dot}`} />
+            {text}
+          </Link>
+          <form action={logout}>
+            <button className="rounded-md px-2 py-1 text-xs text-slate-500 hover:bg-slate-100">Sign out</button>
+          </form>
+        </div>
+      </header>
+      {loaded && !running && (
+        <div className="bg-red-600 px-6 py-2 text-center text-sm text-white">
+          New WhatsApp messages are not coming in: the connector is not running.{" "}
+          <Link href="/connect" className="underline">
+            What to do
+          </Link>
+        </div>
+      )}
+      {running && data && data.status !== "connected" && (
+        <div className="bg-amber-500 px-6 py-2 text-center text-sm text-white">
+          WhatsApp is not linked right now, so new messages are not coming in.{" "}
+          <Link href="/connect" className="underline">
+            Open Connect WhatsApp
+          </Link>
+        </div>
+      )}
     </>
   );
 }
