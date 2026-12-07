@@ -1,0 +1,49 @@
+// Small local HTTP server the dashboard's Connect page talks to.
+// Listens on 127.0.0.1 only, so nothing outside this Mac can reach it.
+//   GET  /status  -> link status, QR code (SVG), groups, recent log lines
+//   POST /sync    -> sync groups now
+//   POST /relink  -> log out, forget the login, show a fresh QR code
+import http from "node:http";
+
+const ALLOWED_ORIGINS = new Set(["http://localhost:3000", "http://127.0.0.1:3000"]);
+
+export function startControlServer(port, actions) {
+  const server = http.createServer(async (req, res) => {
+    const origin = req.headers.origin;
+    if (origin && ALLOWED_ORIGINS.has(origin)) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Vary", "Origin");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+    }
+    res.setHeader("Cache-Control", "no-store");
+    const send = (code, body) => {
+      res.writeHead(code, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(body));
+    };
+    if (req.method === "OPTIONS") return res.writeHead(204).end();
+    // Only the dashboard (or a direct local request) may trigger actions.
+    if (req.method === "POST" && origin && !ALLOWED_ORIGINS.has(origin)) return send(403, { error: "Not allowed" });
+
+    const route = `${req.method} ${(req.url ?? "/").split("?")[0]}`;
+    try {
+      if (route === "GET /status") return send(200, actions.status());
+      if (route === "POST /sync") return send(200, await actions.sync());
+      if (route === "POST /relink") return send(200, await actions.relink());
+      return send(404, { error: "Not found" });
+    } catch (e) {
+      return send(500, { error: e?.message ?? String(e) });
+    }
+  });
+  server.on("error", (e) => {
+    if (e.code === "EADDRINUSE")
+    {
+      // Two connectors on one WhatsApp login fight each other: stop this one.
+      console.error(`Port ${port} is busy: another connector is already running. Close it, then start again.`);
+      process.exit(1);
+    }
+    else console.error("Control server error:", e.message);
+  });
+  server.listen(port, "127.0.0.1", () => console.log(`Control server on http://127.0.0.1:${port}`));
+  return server;
+}

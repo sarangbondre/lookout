@@ -1,36 +1,47 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# GroupWatch
 
-## Getting Started
+Watch and manage your company's WhatsApp groups from one web page. Next.js app + Supabase database + a small WhatsApp connector.
 
-First, run the development server:
+## 1. Supabase (once)
+1. Create a project at supabase.com.
+2. SQL Editor → paste and run `supabase/schema.sql` (creates wa_numbers, groups, messages, team_members, alerts).
+3. Project Settings → API: copy the **Project URL** and the **service_role key**. Keep the key secret.
 
+## 2. Configure
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+cp .env.local.example .env.local          # web app
+cp connector/.env.example connector/.env  # connector
 ```
+Put the URL and key in both files.
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Add your team so the alerts can tell staff from clients (SQL Editor):
+```sql
+insert into team_members (name, phone, role) values
+  ('Asha', '919800000001', 'ops'),
+  ('Ravi', '919800000002', 'leadership');
+```
+Phones are digits only, with country code. Then set `ALERTS_ENABLED=true` in `connector/.env`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## 3. Start GroupWatch (one click)
+Double-click **GroupWatch.command** (a copy can live on the Desktop). It starts the WhatsApp connector and the dashboard together and opens http://localhost:3000/connect. Keep its window open; closing it stops everything.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+On the **Connect WhatsApp** page:
+1. Scan the QR code with the company phone (WhatsApp → Linked devices → Link a device).
+2. Groups sync by themselves; **Sync groups now** forces it.
+3. **Link a different phone / Get a new QR code** forgets the old login and shows a fresh code. If the device is removed from the phone, this happens automatically.
 
-## Learn More
+The top bar on every page shows whether WhatsApp is linked. The connector logs to `connector/connector.log` and serves its status on http://127.0.0.1:3001 (this Mac only).
 
-To learn more about Next.js, take a look at the following resources:
+Manual start, if needed: `cd connector && node --env-file=.env index.mjs`.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Use a dedicated number: the connector uses an unofficial library (Baileys), and WhatsApp can restrict numbers it judges automated.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## 4. The dashboard
+http://localhost:3000 is the "needs attention" dashboard; click a group for its messages. (Manual start: `npm run dev`.)
 
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## Tests
+```bash
+cd connector && node test-alerts.mjs
+node test-control.mjs   # control server checks
+cd .. && node src/lib/triage.test.ts   # flagging rules
+```

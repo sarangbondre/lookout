@@ -1,0 +1,60 @@
+export type Msg = { sender: string; isTeam: boolean; body: string; minutesAgo: number };
+export type Group = {
+  id: string;
+  name: string;
+  kind: "client" | "internal";
+  owner: string;
+  slaMinutes: number;
+  messages: Msg[]; // newest first
+};
+export type Severity = "critical" | "warning" | "ok";
+export type Triaged = Group & {
+  severity: Severity;
+  reason: string;
+  waitingMinutes: number; // minutes the latest client message has gone unanswered
+  last: Msg | undefined;
+};
+
+const ESCALATION = /\b(urgent|asap|escalat\w*|outage|down|not working|broken|refund|legal|cancel\w*|angry|unacceptable|critical|blocker)\b/i;
+
+export function triage(g: Group): Triaged {
+  const last = g.messages[0];
+  // Unanswered = newest messages from outside the team, back to the last team reply.
+  const lastTeamIdx = g.messages.findIndex((m) => m.isTeam);
+  const pending = lastTeamIdx === -1 ? g.messages : g.messages.slice(0, lastTeamIdx);
+  const oldestPending = pending.length ? pending[pending.length - 1] : undefined;
+  const waitingMinutes = oldestPending ? oldestPending.minutesAgo : 0;
+  const hit = pending.find((m) => ESCALATION.test(m.body));
+
+  let severity: Severity = "ok";
+  let reason = pending.length ? "Waiting for a reply, within SLA" : "Team has replied";
+  if (hit) {
+    severity = "critical";
+    reason = `Escalation language: "${hit.body.slice(0, 60)}"`;
+  } else if (waitingMinutes > g.slaMinutes * 2) {
+    severity = "critical";
+    reason = `Unanswered ${waitingMinutes} min (SLA ${g.slaMinutes})`;
+  } else if (waitingMinutes > g.slaMinutes) {
+    severity = "warning";
+    reason = `Unanswered ${waitingMinutes} min (SLA ${g.slaMinutes})`;
+  }
+  return { ...g, severity, reason, waitingMinutes, last };
+}
+
+export const DEMO_GROUPS: Group[] = [
+  { id: "1", name: "Acme Corp - Support", kind: "client", owner: "Priya", slaMinutes: 30, messages: [
+    { sender: "Acme (Rahul)", isTeam: false, body: "Payments are down for all our users, this is urgent!", minutesAgo: 12 },
+    { sender: "Acme (Rahul)", isTeam: false, body: "Anyone there?", minutesAgo: 9 },
+    { sender: "Priya", isTeam: true, body: "Looking at the dashboard now", minutesAgo: 95 } ] },
+  { id: "2", name: "Globex - Onboarding", kind: "client", owner: "Arun", slaMinutes: 60, messages: [
+    { sender: "Globex (Mina)", isTeam: false, body: "Can you share the API docs again?", minutesAgo: 140 },
+    { sender: "Arun", isTeam: true, body: "Welcome aboard!", minutesAgo: 400 } ] },
+  { id: "3", name: "Initech - Ops", kind: "client", owner: "Priya", slaMinutes: 30, messages: [
+    { sender: "Initech (Bill)", isTeam: false, body: "Thanks, got it", minutesAgo: 20 },
+    { sender: "Priya", isTeam: true, body: "Fixed the sync, please recheck", minutesAgo: 25 } ] },
+  { id: "4", name: "Umbrella - Escalations", kind: "client", owner: "Sam", slaMinutes: 15, messages: [
+    { sender: "Umbrella (Alice)", isTeam: false, body: "Report export is slow again", minutesAgo: 22 },
+    { sender: "Sam", isTeam: true, body: "On it", minutesAgo: 180 } ] },
+  { id: "5", name: "Internal - Release war room", kind: "internal", owner: "Arun", slaMinutes: 30, messages: [
+    { sender: "Arun", isTeam: true, body: "Deploy done", minutesAgo: 5 } ] },
+];
