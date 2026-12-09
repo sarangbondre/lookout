@@ -51,8 +51,43 @@ export function historyRows(usable, { groupIds, teamPhones = new Set() }) {
       sender_phone: sender || null,
       is_team: !!m.key.fromMe || teamPhones.has(sender),
       body,
+      media: mediaOf(m),
       sent_at: new Date(ts * 1000).toISOString(),
     });
   }
   return [...byId.values()];
+}
+
+// The media nodes WhatsApp sends, and the type name its downloader expects.
+const MEDIA_KINDS = [
+  ["imageMessage", "image"],
+  ["videoMessage", "video"],
+  ["documentMessage", "document"],
+  ["audioMessage", "audio"],
+  ["stickerMessage", "sticker"],
+];
+
+// A number may arrive as a protobuf Long; JSON wants a plain one.
+const num = (v) => (v == null ? null : Number(v.toString?.() ?? v)) || null;
+
+// Just enough to fetch this file from WhatsApp later — never the file itself.
+// mediaKey is bytes, so it is base64'd to survive the trip through JSON and back.
+export function mediaOf(m) {
+  const c = m?.message;
+  if (!c) return null;
+  for (const [node, type] of MEDIA_KINDS) {
+    const v = c[node];
+    if (!v) continue;
+    if (!v.mediaKey || !(v.directPath || v.url)) return null; // nothing to fetch it with
+    return {
+      type,
+      mimetype: v.mimetype ?? null,
+      fileName: v.fileName ?? null,
+      fileLength: num(v.fileLength),
+      mediaKey: Buffer.from(v.mediaKey).toString("base64"),
+      directPath: v.directPath ?? null,
+      url: v.url ?? null,
+    };
+  }
+  return null;
 }

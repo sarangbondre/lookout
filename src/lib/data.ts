@@ -1,7 +1,10 @@
 import { createClient } from "@supabase/supabase-js";
 import { DEMO_GROUPS, type Group, type Msg } from "./triage";
 
-export type ThreadMsg = { sender: string; isTeam: boolean; body: string; at: string };
+// `media` says a file is attached and how to label it — never the file itself.
+// The bytes are fetched from WhatsApp only when someone clicks, and go to their machine.
+export type ThreadMedia = { kind: "image" | "video" | "audio" | "document" | "sticker"; name: string | null; bytes: number | null };
+export type ThreadMsg = { id: string; sender: string; isTeam: boolean; body: string; at: string; media: ThreadMedia | null };
 
 // History messages usually arrive without a push name, so fall back to the sender's id.
 // WhatsApp increasingly identifies group members by a "LID" rather than their phone
@@ -28,8 +31,8 @@ export async function loadThread(id: string): Promise<Thread | null> {
     const now = Date.now();
     return {
       id: g.id, name: g.name, owner: g.owner, slaMinutes: g.slaMinutes, canSend: g.canSend, live: false,
-      messages: [...g.messages].reverse().map((m) => ({
-        sender: m.sender, isTeam: m.isTeam, body: m.body,
+      messages: [...g.messages].reverse().map((m, i) => ({
+        id: `${g.id}-demo-${i}`, sender: m.sender, isTeam: m.isTeam, body: m.body, media: null,
         at: new Date(now - m.minutesAgo * 60000).toISOString(),
       })),
     };
@@ -38,14 +41,29 @@ export async function loadThread(id: string): Promise<Thread | null> {
   const { data: g } = await db.from("groups").select("id, name, owner, sla_minutes, can_send").eq("id", id).maybeSingle();
   if (!g) return null;
   const { data: m } = await db
-    .from("messages").select("sender_name, sender_phone, is_team, body, sent_at")
+    .from("messages").select("wa_message_id, sender_name, sender_phone, is_team, body, sent_at, media")
     .eq("group_id", id).order("sent_at", { ascending: false }).limit(100);
   return {
     id: g.id, name: g.name, owner: g.owner, slaMinutes: g.sla_minutes, canSend: g.can_send !== false, live: true,
     messages: (m ?? []).reverse().map((r) => ({
-      sender: senderName(r.sender_name, r.sender_phone, r.is_team), isTeam: r.is_team, body: r.body ?? "", at: r.sent_at,
+      id: r.wa_message_id,
+      sender: senderName(r.sender_name, r.sender_phone, r.is_team),
+      isTeam: r.is_team,
+      body: r.body ?? "",
+      at: r.sent_at,
+      media: threadMedia(r.media),
     })),
   };
+}
+
+// Only what the thread needs to draw a label; the keys that fetch the file stay server-side.
+function threadMedia(raw: unknown): ThreadMedia | null {
+  if (!raw || typeof raw !== "object") return null;
+  const d = raw as { type?: string; fileName?: string | null; fileLength?: number | null };
+  const kinds = ["image", "video", "audio", "document", "sticker"] as const;
+  const kind = kinds.find((k) => k === d.type);
+  if (!kind) return null;
+  return { kind, name: d.fileName ?? null, bytes: typeof d.fileLength === "number" ? d.fileLength : null };
 }
 
 export type Loaded = { groups: Group[]; live: boolean; error?: string; notice?: string };

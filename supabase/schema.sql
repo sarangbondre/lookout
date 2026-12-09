@@ -31,7 +31,8 @@ create table if not exists messages (
   body text,
   sent_at timestamptz not null,
   flagged boolean not null default false,
-  flag_reason text
+  flag_reason text,
+  media jsonb                             -- how to fetch an image/file later; never the bytes
 );
 create index if not exists messages_group_time on messages(group_id, sent_at desc);
 

@@ -1,8 +1,9 @@
 // Mapping WhatsApp history into message rows. No WhatsApp login needed.
-import { usableHistory, historyRows, textOf } from "./history.mjs";
+import { usableHistory, historyRows, textOf, mediaOf } from "./history.mjs";
 
 let failed = 0;
-const ok = (c, m) => { console.log(`${c ? "PASS" : "FAIL"} ${m}`); if (!c) failed++; };
+let ran = 0;
+const ok = (c, m) => { ran++; console.log(`${c ? "PASS" : "FAIL"} ${m}`); if (!c) failed++; };
 
 const GROUP = "12036300000@g.us";
 const groupIds = new Map([[GROUP, "group-uuid-1"]]);
@@ -57,5 +58,33 @@ ok(unknown.length === 0, "a message for an unknown group is left out");
 
 ok(historyRows(usableHistory([msg()]), { groupIds }).length === 1, "teamPhones is optional");
 
-console.log(failed ? `history: ${failed} failed` : "history: all 20 tests passed");
+
+// ---- media descriptors: enough to fetch the file later, never the file ----
+const KEY = Buffer.from("0123456789abcdef0123456789abcdef", "utf8");
+const img = (over = {}) => ({
+  message: { imageMessage: { mediaKey: KEY, directPath: "/v/t62.7118-24/abc", mimetype: "image/jpeg", fileLength: 51234, ...over } },
+});
+
+ok(mediaOf(img())?.type === "image", "an image is recognised");
+ok(mediaOf(img())?.mimetype === "image/jpeg", "the mime type is carried over");
+ok(mediaOf(img())?.fileLength === 51234, "the file size is carried over");
+ok(mediaOf(img())?.mediaKey === KEY.toString("base64"), "the media key is base64 for JSON");
+ok(mediaOf(img())?.directPath === "/v/t62.7118-24/abc", "the direct path is carried over");
+ok(mediaOf({ message: { conversation: "hi" } }) === null, "a plain text message has no media");
+ok(mediaOf({}) === null, "an empty message is not a crash");
+ok(mediaOf(undefined) === null, "a missing message is not a crash");
+ok(mediaOf(img({ mediaKey: undefined })) === null, "without a media key there is nothing to fetch");
+ok(mediaOf(img({ directPath: undefined, url: undefined })) === null, "without a path there is nothing to fetch");
+ok(mediaOf(img({ directPath: undefined, url: "https://mmg.whatsapp.net/x" }))?.url === "https://mmg.whatsapp.net/x",
+   "a url alone is enough to fetch");
+ok(mediaOf({ message: { documentMessage: { mediaKey: KEY, directPath: "/d", fileName: "invoice.pdf" } } })?.fileName === "invoice.pdf",
+   "a document keeps its file name");
+ok(mediaOf({ message: { audioMessage: { mediaKey: KEY, directPath: "/a" } } })?.type === "audio", "a voice note is audio");
+ok(mediaOf({ message: { videoMessage: { mediaKey: KEY, directPath: "/v" } } })?.type === "video", "a video is video");
+ok(mediaOf({ message: { stickerMessage: { mediaKey: KEY, directPath: "/s" } } })?.type === "sticker", "a sticker is a sticker");
+ok(JSON.parse(JSON.stringify(mediaOf(img()))).mediaKey === KEY.toString("base64"),
+   "the descriptor survives a round trip through JSON");
+ok(!JSON.stringify(mediaOf(img())).includes("data:"), "no file contents are in the descriptor");
+
+console.log(failed ? `history: ${failed} failed` : `history: all ${ran} tests passed`);
 process.exit(failed ? 1 : 0);

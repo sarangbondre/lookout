@@ -4,6 +4,7 @@
 //   POST /sync    -> sync groups now
 //   POST /relink  -> log out, forget the login, show a fresh QR code
 //   POST /reply   -> send a message to a group: { groupId, text }
+//   GET  /media    -> stream one image/file from WhatsApp: ?id=<wa_message_id>
 import http from "node:http";
 
 const ALLOWED_ORIGINS = new Set(["http://localhost:3000", "http://127.0.0.1:3000"]);
@@ -48,9 +49,23 @@ export function startControlServer(port, actions) {
       if (route === "POST /sync") return send(200, await actions.sync());
       if (route === "POST /relink") return send(200, await actions.relink());
       if (route === "POST /reply") return send(200, await actions.reply(await readJson(req)));
+      if (route === "GET /media") {
+        // Streamed, not buffered: a video should not sit in memory on the way past.
+        const id = new URL(req.url, "http://127.0.0.1").searchParams.get("id");
+        const { stream, mimetype, fileName } = await actions.media({ messageId: id });
+        res.writeHead(200, {
+          "Content-Type": mimetype,
+          // The browser saves it; this server keeps no copy.
+          "Content-Disposition": `attachment; filename="${fileName.replace(/[^\w.\-]/g, "_")}"`,
+          "Cache-Control": "no-store",
+        });
+        stream.on("error", () => res.destroy());
+        return stream.pipe(res);
+      }
       return send(404, { error: "Not found" });
     } catch (e) {
-      return send(500, { error: e?.message ?? String(e) });
+      // Some failures are the client's (no such file), not this server's.
+      return send(e?.status ?? 500, { error: e?.message ?? String(e) });
     }
   });
   server.on("error", (e) => {

@@ -4,6 +4,7 @@
 // status/QR code and the Connect-page buttons all go through Supabase.
 // Run: node --env-file=.env index.mjs   (or double-click Lookout.command)
 import makeWASocket, {
+  downloadContentFromMessage,
   useMultiFileAuthState,
   migrateAuthState,
   DisconnectReason,
@@ -17,7 +18,7 @@ import { runAlerts } from "./alerts.mjs";
 import { writeQrFile, clearQrFile, qrSvg } from "./qr-file.mjs";
 import { startControlServer } from "./control.mjs";
 import { useSupabaseAuthState, clearSupabaseAuthState } from "./supabase-auth-state.mjs";
-import { digits, textOf, usableHistory, historyRows } from "./history.mjs";
+import { digits, textOf, mediaOf, usableHistory, historyRows } from "./history.mjs";
 import { selfIds, sendability } from "./sending.mjs";
 import { appendFileSync, existsSync, rmSync } from "node:fs";
 import path from "node:path";
@@ -311,6 +312,7 @@ async function storeMessage(s, m) {
       sender_phone: sender || null,
       is_team: isTeam,
       body,
+      media: mediaOf(m),
       sent_at: new Date(ts * 1000).toISOString(),
     },
     { onConflict: "wa_message_id", ignoreDuplicates: true },
@@ -362,7 +364,9 @@ async function storeHistory(messages, chats = []) {
     const chunk = rows.slice(i, i + HISTORY_CHUNK);
     const { error } = await db.from("messages").upsert(chunk, {
       onConflict: "wa_message_id",
-      ignoreDuplicates: true,
+      // Not ignoring duplicates: a re-sync then backfills `media` on rows saved before
+      // it existed. Every column here is read from the same message, so nothing is lost.
+      ignoreDuplicates: false,
     });
     if (error) {
       setState({ lastError: `Saving history failed: ${error.message}` });
@@ -493,6 +497,12 @@ async function start() {
 }
 
 // ---------- Actions (Connect page buttons) ----------
+const EXT = { image: "jpg", video: "mp4", audio: "ogg", sticker: "webp", document: "bin" };
+const defaultName = (d, id) => {
+  const fromMime = d.mimetype?.split(";")[0]?.split("/")[1];
+  return `whatsapp-${d.type}-${id.slice(0, 8)}.${fromMime || EXT[d.type] || "bin"}`;
+};
+
 const actions = {
   status: () => ({
     status: state.status,
@@ -528,6 +538,46 @@ const actions = {
     await sock.sendMessage(g.wa_group_id, { text: body });
     console.log(`Replied in ${g.name}`);
     return { ok: true, group: g.name };
+  },
+  // Fetch one file from WhatsApp, right now, because someone clicked it.
+  // Nothing is written to the database or kept on disk here: the bytes are streamed
+  // straight back to the browser, which saves them wherever the person chooses.
+  media: async ({ messageId } = {}) => {
+    if (!messageId) throw new Error("No message given");
+    if (!sock || state.status !== "connected") throw new Error("WhatsApp is not linked right now");
+    const { data: m, error } = await db
+      .from("messages")
+      .select("media, body")
+      .eq("wa_message_id", messageId)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    const d = m?.media;
+    if (!d) {
+      // Normal, not a fault: messages stored before media descriptors existed, and
+      // plain text messages, have nothing to fetch.
+      const e = new Error("No file is saved against that message");
+      e.status = 404;
+      throw e;
+    }
+    let stream;
+    try {
+      stream = await downloadContentFromMessage(
+        { mediaKey: Buffer.from(d.mediaKey, "base64"), directPath: d.directPath, url: d.url },
+        d.type,
+      );
+    } catch (err) {
+      // WhatsApp keeps media for a limited time, so this is the ordinary ending for
+      // anything old. The upstream message names internal URLs; don't pass it on.
+      console.error(`media fetch failed for ${messageId}:`, err?.message ?? err);
+      const e = new Error("WhatsApp no longer has this file. It only keeps media for a limited time.");
+      e.status = 410;
+      throw e;
+    }
+    return {
+      stream,
+      mimetype: d.mimetype || "application/octet-stream",
+      fileName: d.fileName || defaultName(d, messageId),
+    };
   },
   relink: async () => {
     // Log this device out (if linked), forget the login, and show a fresh QR code.

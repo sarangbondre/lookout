@@ -9,6 +9,8 @@ import { humanMinutes, initials, avatarColor } from "@/lib/severity";
 import { AutoRefresh } from "../../ui/auto-refresh";
 import { ReplyBox } from "../../ui/reply-box";
 import { ThreadSettings } from "../../ui/thread-settings";
+import { Attachment } from "../../ui/attachment";
+import type { ThreadMsg } from "@/lib/data";
 import { requireUser } from "@/lib/auth";
 
 export default function GroupPage({ params }: { params: Promise<{ id: string }> }) {
@@ -98,7 +100,12 @@ async function Thread({ params }: { params: Promise<{ id: string }> }) {
                         {new Date(m.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
                       </span>
                     </div>
-                    <p className="whitespace-pre-wrap">{m.body}</p>
+                    {/* A bare "[image]" is the placeholder we stored, not something
+                        worth showing once there is a real attachment to offer. */}
+                    {!(m.media && /^\[(image|voice note|document)\]$/.test(m.body)) && (
+                      <p className="whitespace-pre-wrap">{m.body}</p>
+                    )}
+                    {m.media && <Attachment media={m.media} messageId={m.id} />}
                   </div>
                 </div>
               ))}
@@ -131,11 +138,10 @@ async function Thread({ params }: { params: Promise<{ id: string }> }) {
   );
 }
 
-type M = { sender: string; isTeam: boolean; body: string; at: string };
 
 // Splits the thread into days so a long history stays readable.
-function groupByDay(messages: M[]): [string, M[]][] {
-  const out: [string, M[]][] = [];
+function groupByDay(messages: ThreadMsg[]): [string, ThreadMsg[]][] {
+  const out: [string, ThreadMsg[]][] = [];
   for (const m of messages) {
     const day = new Date(m.at).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
     const last = out[out.length - 1];

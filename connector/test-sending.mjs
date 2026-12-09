@@ -4,8 +4,8 @@ let pass = 0;
 const failed = [];
 const ok = (cond, name) => (cond ? pass++ : failed.push(name));
 
-const ME_PN = "15555550100";
-const ME_LID = "100000000000001";
+const ME_PN = "15555550100";   // reserved for fiction, not a real number
+const ME_LID = "100000000000001"; // made-up LID
 const user = { id: `${ME_PN}:12@s.whatsapp.net`, lid: `${ME_LID}:12@lid` };
 const me = selfIds(user);
 
@@ -35,7 +35,7 @@ const asMember = {
   announce: true,
   participants: [
     { id: `${ME_PN}@s.whatsapp.net`, admin: null },
-    { id: "911111111111@s.whatsapp.net", admin: "superadmin" },
+    { id: "15555550199@s.whatsapp.net", admin: "superadmin" },
   ],
 };
 ok(sendability(asMember, me).can_send === false, "a member may not post in an announcement group");
@@ -45,7 +45,7 @@ const asAdmin = {
   announce: true,
   participants: [
     { id: `${ME_PN}@s.whatsapp.net`, admin: "admin" },
-    { id: "911111111111@s.whatsapp.net", admin: "superadmin" },
+    { id: "15555550199@s.whatsapp.net", admin: "superadmin" },
   ],
 };
 ok(sendability(asAdmin, me).can_send === true, "an admin may post in an announcement group");
@@ -58,7 +58,7 @@ ok(sendability(asSuperAdminByLid, me).can_send === true, "an admin identified by
 
 const otherAdmins = {
   announce: true,
-  participants: [{ id: "911111111111@s.whatsapp.net", admin: "admin" }],
+  participants: [{ id: "15555550199@s.whatsapp.net", admin: "admin" }],
 };
 ok(sendability(otherAdmins, me).can_send === false, "someone else being admin does not let me post");
 
