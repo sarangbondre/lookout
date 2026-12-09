@@ -5,6 +5,7 @@
 //   POST /relink  -> log out, forget the login, show a fresh QR code
 //   POST /reply   -> send a message to a group: { groupId, text }
 //   GET  /media    -> stream one image/file from WhatsApp: ?id=<wa_message_id>
+//   GET  /icon     -> stream a group's picture: ?id=<group id>
 import http from "node:http";
 
 const ALLOWED_ORIGINS = new Set(["http://localhost:3000", "http://127.0.0.1:3000"]);
@@ -61,6 +62,15 @@ export function startControlServer(port, actions) {
         });
         stream.on("error", () => res.destroy());
         return stream.pipe(res);
+      }
+      if (route === "GET /icon") {
+        const id = new URL(req.url, "http://127.0.0.1").searchParams.get("id");
+        const { body, mimetype } = await actions.icon({ groupId: id });
+        // Short-lived cache: a picture rarely changes, and this keeps repeat renders
+        // of the board from asking WhatsApp again.
+        res.writeHead(200, { "Content-Type": mimetype, "Cache-Control": "private, max-age=3600" });
+        const { Readable } = await import("node:stream");
+        return Readable.fromWeb(body).pipe(res);
       }
       return send(404, { error: "Not found" });
     } catch (e) {

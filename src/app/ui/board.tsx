@@ -3,9 +3,10 @@
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import type { Severity } from "@/lib/triage";
-import { SEVERITY, ORDER, humanMinutes, initials, avatarColor } from "@/lib/severity";
+import {SEVERITY, ORDER, humanMinutes, initials } from "@/lib/severity";
 import { AutoRefresh } from "./auto-refresh";
 import { ReplyBox } from "./reply-box";
+import { GroupAvatar } from "./group-avatar";
 import { GroupSettings } from "./group-settings";
 
 export type BoardGroup = {
@@ -211,12 +212,7 @@ function Card({
           <div className="sm:flex sm:items-start sm:gap-4">
             <div className="min-w-0 flex-1">
               <div className="flex items-start gap-3">
-                <div
-                  className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-sm font-semibold ${avatarColor(g.id)}`}
-                  aria-hidden="true"
-                >
-                  {initials(g.name)}
-                </div>
+                <GroupAvatar id={g.id} name={g.name} className="h-11 w-11" />
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <Link

@@ -9,6 +9,7 @@ export type SetupGroup = {
   owner: string | null;
   slaMinutes: number;
   muted: boolean;
+  archived: boolean; // archived on the phone, so kept off the board
   messages: number; // in the recent window, to show what is actually busy
   lastAt: string | null;
 };
@@ -25,7 +26,7 @@ export async function loadAllGroups(): Promise<{ groups: SetupGroup[]; live: boo
     const db = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
     const since = new Date(Date.now() - WINDOW_DAYS * 24 * 3600 * 1000).toISOString();
     const [g, m] = await Promise.all([
-      db.from("groups").select("id, name, kind, owner, sla_minutes, muted").order("name"),
+      db.from("groups").select("id, name, kind, owner, sla_minutes, muted, archived").order("name"),
       db.from("messages").select("group_id, sent_at").gte("sent_at", since).order("sent_at", { ascending: false }).limit(MESSAGE_LIMIT),
     ]);
     if (g.error) throw new Error(g.error.message);
@@ -45,6 +46,7 @@ export async function loadAllGroups(): Promise<{ groups: SetupGroup[]; live: boo
       owner: r.owner,
       slaMinutes: r.sla_minutes,
       muted: !!r.muted,
+      archived: !!r.archived,
       messages: counts.get(r.id)?.n ?? 0,
       lastAt: counts.get(r.id)?.last ?? null,
     }));

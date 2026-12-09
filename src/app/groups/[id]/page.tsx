@@ -5,11 +5,12 @@ import { notFound } from "next/navigation";
 import { loadThread } from "@/lib/data";
 import { linkState } from "@/lib/connector";
 import { loadGroupSettings } from "@/lib/groups";
-import { humanMinutes, initials, avatarColor } from "@/lib/severity";
+import {humanMinutes, initials } from "@/lib/severity";
 import { AutoRefresh } from "../../ui/auto-refresh";
 import { ReplyBox } from "../../ui/reply-box";
 import { ThreadSettings } from "../../ui/thread-settings";
 import { Attachment } from "../../ui/attachment";
+import { GroupAvatar } from "../../ui/group-avatar";
 import type { ThreadMsg } from "@/lib/data";
 import { requireUser } from "@/lib/auth";
 
@@ -43,12 +44,7 @@ async function Thread({ params }: { params: Promise<{ id: string }> }) {
 
       {/* Group header */}
       <header className="mb-4 flex items-center gap-4 rounded-2xl bg-white p-4 ring-1 ring-slate-200">
-        <div
-          className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl text-base font-semibold ${avatarColor(t.id)}`}
-          aria-hidden="true"
-        >
-          {initials(t.name)}
-        </div>
+        <GroupAvatar id={t.id} name={t.name} className="h-12 w-12 text-base" />
         <div className="min-w-0 flex-1">
           <h1 className="truncate text-xl font-semibold text-slate-900">{t.name}</h1>
           <p className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">

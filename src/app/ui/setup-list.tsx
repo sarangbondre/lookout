@@ -5,7 +5,7 @@ import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { SetupGroup } from "@/lib/groups";
 import { patchGroups, SLA_CHOICES, type GroupPatch } from "./group-settings";
-import { initials, avatarColor } from "@/lib/severity";
+import { GroupAvatar } from "./group-avatar";
 
 type Tab = "watching" | "muted" | "all";
 
@@ -213,14 +213,7 @@ export function SetupList({ groups: initial }: { groups: SetupGroup[] }) {
               }
               className="h-4 w-4 shrink-0 rounded"
             />
-            <div
-              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-xs font-semibold ${
-                g.muted ? "bg-slate-100 text-slate-400" : avatarColor(g.id)
-              }`}
-              aria-hidden="true"
-            >
-              {initials(g.name)}
-            </div>
+            <GroupAvatar id={g.id} name={g.name} className={`h-8 w-8 text-xs ${g.muted ? "opacity-50" : ""}`} rounded="rounded-lg" />
             <div className="min-w-0 flex-1">
               <div className={`truncate text-sm font-medium ${g.muted ? "text-slate-400" : "text-slate-900"}`}>
                 {g.name}

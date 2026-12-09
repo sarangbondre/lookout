@@ -84,7 +84,7 @@ export async function loadGroups(): Promise<Loaded> {
     const db = createClient(url, key);
     const since = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString();
     const [g, m] = await Promise.all([
-      db.from("groups").select("id, name, kind, owner, sla_minutes, muted, can_send").eq("muted", false),
+      db.from("groups").select("id, name, kind, owner, sla_minutes, muted, can_send").eq("muted", false).eq("archived", false),
       db
         .from("messages")
         .select("group_id, sender_name, sender_phone, is_team, body, sent_at")

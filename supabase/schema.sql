@@ -17,6 +17,7 @@ create table if not exists groups (
   sla_minutes int not null default 30,    -- max time a client message may wait
   muted boolean not null default false,
   announce boolean not null default false,  -- WhatsApp: only admins may post here
+  archived boolean not null default false,  -- WhatsApp: archived on the phone
   can_send boolean not null default true,   -- may the linked number post here?
   created_at timestamptz default now()
 );

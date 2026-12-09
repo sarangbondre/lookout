@@ -334,6 +334,21 @@ async function storeMessage(s, m) {
 // trip per message, because a first sync can carry thousands.
 const HISTORY_CHUNK = 500;
 
+// Archived state only reaches us with history or a live chats.update — it is a
+// per-person chat setting, not part of a group's metadata, so a sync cannot ask for it.
+async function storeArchived(chats) {
+  const rows = (chats ?? []).filter((c) => c?.id?.endsWith("@g.us") && typeof c.archive === "boolean");
+  if (!rows.length) return 0;
+  let changed = 0;
+  for (const c of rows) {
+    const id = groupIds.get(c.id);
+    if (!id) continue;
+    const { error } = await db.from("groups").update({ archived: c.archive }).eq("id", id).eq("archived", !c.archive);
+    if (!error) changed++;
+  }
+  return changed;
+}
+
 async function storeHistory(messages, chats = []) {
   const usable = usableHistory(messages);
   if (!usable.length) return 0;
@@ -348,6 +363,8 @@ async function storeHistory(messages, chats = []) {
   const missing = [...jids].filter((j) => !groupIds.has(j));
   if (missing.length) {
     const names = new Map((chats ?? []).map((c) => [c.id, c.name ?? c.subject]));
+    // Archiving a chat on the phone means "stop showing me this", so carry it across.
+    await storeArchived(chats);
     const rows = missing.map((j) => ({ wa_number_id: numberId, wa_group_id: j, name: names.get(j) ?? j.split("@")[0] }));
     const up = await db.from("groups").upsert(rows, { onConflict: "wa_group_id", ignoreDuplicates: true });
     if (up.error) console.error("history: adding groups failed:", up.error.message);
@@ -488,6 +505,15 @@ async function start() {
       console.error("history sync failed:", e.message);
     }
   });
+  s.ev.on("chats.update", async (updates) => {
+    if (gen !== generation) return;
+    try {
+      const n = await storeArchived(updates);
+      if (n) console.log(`${n} group${n === 1 ? "" : "s"} archived or unarchived on the phone`);
+    } catch (e) {
+      console.error("chat update failed:", e.message);
+    }
+  });
   s.ev.on("messaging-history.status", ({ status }) => {
     if (gen === generation && status === "complete") console.log("History sync complete");
   });
@@ -578,6 +604,33 @@ const actions = {
       mimetype: d.mimetype || "application/octet-stream",
       fileName: d.fileName || defaultName(d, messageId),
     };
+  },
+  // A group's picture, fetched when the dashboard asks and not before.
+  // Asking WhatsApp for 312 pictures on every sync is exactly the traffic that gets a
+  // number banned, so this is one request, for one group, on demand. The bytes are
+  // streamed through; nothing is stored here or in the database.
+  icon: async ({ groupId } = {}) => {
+    if (!groupId) throw new Error("No group given");
+    if (!sock || state.status !== "connected") throw new Error("WhatsApp is not linked right now");
+    const { data: g, error } = await db.from("groups").select("wa_group_id").eq("id", groupId).maybeSingle();
+    if (error) throw new Error(error.message);
+    if (!g?.wa_group_id) throw new Error("That group isn't on this WhatsApp number");
+
+    // "preview" is the small version: a list of avatars should not pull full-size images.
+    const url = await sock.profilePictureUrl(g.wa_group_id, "preview").catch(() => undefined);
+    if (!url) {
+      // Plenty of groups simply have no picture. Not a fault.
+      const e = new Error("That group has no picture");
+      e.status = 404;
+      throw e;
+    }
+    const res = await fetch(url);
+    if (!res.ok || !res.body) {
+      const e = new Error("WhatsApp would not serve that picture");
+      e.status = 502;
+      throw e;
+    }
+    return { body: res.body, mimetype: res.headers.get("content-type") || "image/jpeg" };
   },
   relink: async () => {
     // Log this device out (if linked), forget the login, and show a fresh QR code.
