@@ -5,7 +5,7 @@
   "main": "index.mjs",
   "scripts": {
     "start": "node --env-file-if-exists=.env index.mjs",
-    "test": "node test-alerts.mjs && node test-control.mjs && node test-auth-state.mjs && node test-history.mjs"
+    "test": "node test-alerts.mjs && node test-control.mjs && node test-auth-state.mjs && node test-history.mjs && node test-sending.mjs"
   },
   "keywords": [],
   "author": "",

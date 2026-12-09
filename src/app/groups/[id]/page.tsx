@@ -112,11 +112,13 @@ async function Thread({ params }: { params: Promise<{ id: string }> }) {
         <ReplyBox
           groupId={t.id}
           groupName={t.name}
-          canSend={link.linked}
+          canSend={link.linked && t.canSend}
           blocked={
-            link.configured
-              ? "WhatsApp isn't linked right now, so replies can't go out. Open Connect WhatsApp to fix it."
-              : "This is demo data. Connect WhatsApp to reply from here."
+            !t.canSend
+              ? "WhatsApp only lets admins post in this group, so replies can't go out from here."
+              : link.configured
+                ? "WhatsApp isn't linked right now, so replies can't go out. Open Connect WhatsApp to fix it."
+                : "This is demo data. Connect WhatsApp to reply from here."
           }
         />
       </div>

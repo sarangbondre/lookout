@@ -62,6 +62,13 @@ export async function POST(req: NextRequest) {
   }
 
   const db = adminDb();
+  if (payload) {
+    // WhatsApp refuses a message to an announcement group from a non-admin, so don't
+    // queue one. The UI hides the Reply box too; this covers a direct call.
+    const { data: g } = await db.from("groups").select("can_send").eq("id", payload.groupId).maybeSingle();
+    if (g?.can_send === false)
+      return NextResponse.json({ error: "Only admins can post in that group" }, { status: 403 });
+  }
   if (!payload) {
     // Don't pile up the same request while one is still waiting.
     const { data: pending } = await db.from("connector_commands").select("id").eq("action", action).is("done_at", null).limit(1);

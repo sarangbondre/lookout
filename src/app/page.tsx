@@ -8,7 +8,7 @@ import { requireUser } from "@/lib/auth";
 import { Board, type BoardGroup } from "./ui/board";
 
 // Escalations first, then what is merely overdue, then handled, then the silent ones.
-const rank = { critical: 0, warning: 1, ok: 2, quiet: 3 } as const;
+const rank = { critical: 0, warning: 1, ok: 2, announce: 3, quiet: 4 } as const;
 
 export default function Home() {
   return (
@@ -44,6 +44,7 @@ async function Dashboard() {
       kind: g.kind,
       owner: g.owner,
       slaMinutes: g.slaMinutes,
+      canSend: g.canSend,
       severity: g.severity,
       reason: g.reason,
       waitingMinutes: g.waitingMinutes,

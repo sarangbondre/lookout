@@ -51,6 +51,17 @@ export const SEVERITY: Record<
     tileNum: "text-emerald-600",
     ring: "ring-slate-200 hover:ring-slate-300",
   },
+  announce: {
+    label: "Announcements",
+    blurb: "Admins only — you can't reply",
+    who: "No one",
+    chip: "bg-violet-50 text-violet-700 ring-1 ring-violet-200",
+    dot: "bg-violet-400",
+    stripe: "bg-violet-300",
+    tile: "from-violet-50 to-white ring-violet-200",
+    tileNum: "text-violet-500",
+    ring: "ring-slate-200 hover:ring-slate-300",
+  },
   quiet: {
     label: "Quiet",
     blurb: "No messages in 7 days",
@@ -65,7 +76,7 @@ export const SEVERITY: Record<
 };
 
 // Also the sort order on the board: act on these from left to right.
-export const ORDER: Severity[] = ["critical", "warning", "ok", "quiet"];
+export const ORDER: Severity[] = ["critical", "warning", "ok", "announce", "quiet"];
 
 // Initials for a group's avatar bubble: "Acme Corp - Support" -> "AC".
 export function initials(name: string) {

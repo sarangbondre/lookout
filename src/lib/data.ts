@@ -16,7 +16,7 @@ function senderName(name: string | null, phone: string | null, isTeam: boolean) 
   if (phone.length <= MAX_PHONE_DIGITS) return `+${phone}`;
   return `Member ·${phone.slice(-4)}`; // enough to tell members apart, without faking a number
 }
-export type Thread = { id: string; name: string; owner: string | null; slaMinutes: number; messages: ThreadMsg[]; live: boolean };
+export type Thread = { id: string; name: string; owner: string | null; slaMinutes: number; canSend: boolean; messages: ThreadMsg[]; live: boolean };
 
 // One group with its last 100 messages, oldest first. Demo fallback mirrors loadGroups.
 export async function loadThread(id: string): Promise<Thread | null> {
@@ -27,7 +27,7 @@ export async function loadThread(id: string): Promise<Thread | null> {
     if (!g) return null;
     const now = Date.now();
     return {
-      id: g.id, name: g.name, owner: g.owner, slaMinutes: g.slaMinutes, live: false,
+      id: g.id, name: g.name, owner: g.owner, slaMinutes: g.slaMinutes, canSend: g.canSend, live: false,
       messages: [...g.messages].reverse().map((m) => ({
         sender: m.sender, isTeam: m.isTeam, body: m.body,
         at: new Date(now - m.minutesAgo * 60000).toISOString(),
@@ -35,13 +35,13 @@ export async function loadThread(id: string): Promise<Thread | null> {
     };
   }
   const db = createClient(url, key);
-  const { data: g } = await db.from("groups").select("id, name, owner, sla_minutes").eq("id", id).maybeSingle();
+  const { data: g } = await db.from("groups").select("id, name, owner, sla_minutes, can_send").eq("id", id).maybeSingle();
   if (!g) return null;
   const { data: m } = await db
     .from("messages").select("sender_name, sender_phone, is_team, body, sent_at")
     .eq("group_id", id).order("sent_at", { ascending: false }).limit(100);
   return {
-    id: g.id, name: g.name, owner: g.owner, slaMinutes: g.sla_minutes, live: true,
+    id: g.id, name: g.name, owner: g.owner, slaMinutes: g.sla_minutes, canSend: g.can_send !== false, live: true,
     messages: (m ?? []).reverse().map((r) => ({
       sender: senderName(r.sender_name, r.sender_phone, r.is_team), isTeam: r.is_team, body: r.body ?? "", at: r.sent_at,
     })),
@@ -66,7 +66,7 @@ export async function loadGroups(): Promise<Loaded> {
     const db = createClient(url, key);
     const since = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString();
     const [g, m] = await Promise.all([
-      db.from("groups").select("id, name, kind, owner, sla_minutes, muted").eq("muted", false),
+      db.from("groups").select("id, name, kind, owner, sla_minutes, muted, can_send").eq("muted", false),
       db
         .from("messages")
         .select("group_id, sender_name, sender_phone, is_team, body, sent_at")
@@ -94,6 +94,7 @@ export async function loadGroups(): Promise<Loaded> {
       name: r.name,
       kind: r.kind === "internal" ? "internal" : "client",
       owner: r.owner,
+      canSend: r.can_send !== false,
       slaMinutes: r.sla_minutes,
       messages: byGroup.get(r.id) ?? [],
     }));

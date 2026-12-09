@@ -18,6 +18,7 @@ import { writeQrFile, clearQrFile, qrSvg } from "./qr-file.mjs";
 import { startControlServer } from "./control.mjs";
 import { useSupabaseAuthState, clearSupabaseAuthState } from "./supabase-auth-state.mjs";
 import { digits, textOf, usableHistory, historyRows } from "./history.mjs";
+import { selfIds, sendability } from "./sending.mjs";
 import { appendFileSync, existsSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -211,17 +212,29 @@ async function syncGroups({ manual = false } = {}) {
   setState({ syncing: true });
   try {
     const all = await s.groupFetchAllParticipating();
-    const rows = Object.values(all).map((g) => ({ wa_number_id: numberId, wa_group_id: g.id, name: g.subject }));
+    const me = selfIds(s.user);
+    const rows = Object.values(all).map((g) => ({
+      wa_number_id: numberId,
+      wa_group_id: g.id,
+      name: g.subject,
+      ...sendability(g, me),
+    }));
     if (rows.length) {
       // ignoreDuplicates keeps owner / SLA / kind edits made in the web app.
       const up = await db.from("groups").upsert(rows, { onConflict: "wa_group_id", ignoreDuplicates: true });
       if (up.error) throw new Error(up.error.message);
-      const { data } = await db.from("groups").select("id, wa_group_id, name");
+      const { data } = await db.from("groups").select("id, wa_group_id, name, announce, can_send");
       for (const g of data ?? []) groupIds.set(g.wa_group_id, g.id);
-      const known = new Map((data ?? []).map((g) => [g.wa_group_id, g.name]));
+      const known = new Map((data ?? []).map((g) => [g.wa_group_id, g]));
+      // Name and posting rights come from WhatsApp, so an existing row is corrected
+      // when they change there — unlike kind / owner / SLA, which the user owns.
       for (const g of Object.values(all)) {
         const id = groupIds.get(g.id);
-        if (id && known.get(g.id) !== g.subject) await db.from("groups").update({ name: g.subject }).eq("id", id);
+        if (!id) continue;
+        const was = known.get(g.id);
+        const now = { name: g.subject, ...sendability(g, me) };
+        const changed = !was || ["name", "announce", "can_send"].some((k) => was[k] !== now[k]);
+        if (changed) await db.from("groups").update(now).eq("id", id);
       }
     }
     setState({
@@ -506,11 +519,12 @@ const actions = {
     if (!sock || state.status !== "connected") throw new Error("WhatsApp is not linked right now");
     const { data: g, error } = await db
       .from("groups")
-      .select("wa_group_id, name")
+      .select("wa_group_id, name, can_send")
       .eq("id", groupId)
       .maybeSingle();
     if (error) throw new Error(error.message);
     if (!g?.wa_group_id) throw new Error("That group isn't on this WhatsApp number");
+    if (g.can_send === false) throw new Error("Only admins can post in that group");
     await sock.sendMessage(g.wa_group_id, { text: body });
     console.log(`Replied in ${g.name}`);
     return { ok: true, group: g.name };

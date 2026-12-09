@@ -5,11 +5,12 @@ export type Group = {
   kind: "client" | "internal";
   owner: string | null; // null means nobody has been named yet
   slaMinutes: number;
+  canSend: boolean; // false in an announcement group where we are not an admin
   messages: Msg[]; // newest first
 };
 // "quiet" means we have nothing to judge on — no messages in the window at all.
 // It is deliberately NOT "ok": a group nobody has written in is not a group that was handled.
-export type Severity = "critical" | "warning" | "ok" | "quiet";
+export type Severity = "critical" | "warning" | "ok" | "announce" | "quiet";
 export type Triaged = Group & {
   severity: Severity;
   reason: string;
@@ -45,6 +46,23 @@ export function triage(g: Group): Triaged {
     };
   }
 
+  // An announcement group takes messages only from admins. Nothing here is a task for
+  // us — there is no reply to make — so it never becomes Escalate or Overdue. It still
+  // says what arrived, because the content can matter even when answering is impossible.
+  if (!g.canSend) {
+    const hit = g.messages.find((m) => ESCALATION.test(m.body));
+    return {
+      ...g,
+      severity: "announce",
+      reason: hit
+        ? `Announcements only — you can't reply here. Worth reading: “${hit.body.slice(0, 60)}”`
+        : "Announcements only — you can't reply here",
+      waitingMinutes: 0,
+      neverAnswered: false,
+      last,
+    };
+  }
+
   // Unanswered = newest messages from outside the team, back to the last team reply.
   const lastTeamIdx = g.messages.findIndex((m) => m.isTeam);
   const neverAnswered = lastTeamIdx === -1;
@@ -72,19 +90,19 @@ export function triage(g: Group): Triaged {
 }
 
 export const DEMO_GROUPS: Group[] = [
-  { id: "1", name: "Acme Corp - Support", kind: "client", owner: "Priya", slaMinutes: 30, messages: [
+  { id: "1", name: "Acme Corp - Support", kind: "client", owner: "Priya", slaMinutes: 30, canSend: true, messages: [
     { sender: "Acme (Rahul)", isTeam: false, body: "Payments are down for all our users, this is urgent!", minutesAgo: 12 },
     { sender: "Acme (Rahul)", isTeam: false, body: "Anyone there?", minutesAgo: 9 },
     { sender: "Priya", isTeam: true, body: "Looking at the dashboard now", minutesAgo: 95 } ] },
-  { id: "2", name: "Globex - Onboarding", kind: "client", owner: "Arun", slaMinutes: 60, messages: [
+  { id: "2", name: "Globex - Onboarding", kind: "client", owner: "Arun", slaMinutes: 60, canSend: true, messages: [
     { sender: "Globex (Mina)", isTeam: false, body: "Can you share the API docs again?", minutesAgo: 140 },
     { sender: "Arun", isTeam: true, body: "Welcome aboard!", minutesAgo: 400 } ] },
-  { id: "3", name: "Initech - Ops", kind: "client", owner: "Priya", slaMinutes: 30, messages: [
+  { id: "3", name: "Initech - Ops", kind: "client", owner: "Priya", slaMinutes: 30, canSend: true, messages: [
     { sender: "Initech (Bill)", isTeam: false, body: "Thanks, got it", minutesAgo: 20 },
     { sender: "Priya", isTeam: true, body: "Fixed the sync, please recheck", minutesAgo: 25 } ] },
-  { id: "4", name: "Umbrella - Escalations", kind: "client", owner: "Sam", slaMinutes: 15, messages: [
+  { id: "4", name: "Umbrella - Escalations", kind: "client", owner: "Sam", slaMinutes: 15, canSend: true, messages: [
     { sender: "Umbrella (Alice)", isTeam: false, body: "Report export is slow again", minutesAgo: 22 },
     { sender: "Sam", isTeam: true, body: "On it", minutesAgo: 180 } ] },
-  { id: "5", name: "Internal - Release war room", kind: "internal", owner: "Arun", slaMinutes: 30, messages: [
+  { id: "5", name: "Internal - Release war room", kind: "internal", owner: "Arun", slaMinutes: 30, canSend: true, messages: [
     { sender: "Arun", isTeam: true, body: "Deploy done", minutesAgo: 5 } ] },
 ];

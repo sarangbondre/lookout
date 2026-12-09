@@ -14,6 +14,7 @@ export type BoardGroup = {
   kind: "client" | "internal";
   owner: string | null;
   slaMinutes: number;
+  canSend: boolean;
   severity: Severity;
   reason: string;
   waitingMinutes: number;
@@ -37,13 +38,13 @@ export function Board({ groups, live, error, notice, linked, blocked }: Props) {
   const [settingsFor, setSettingsFor] = useState<string | null>(null);
   const [showQuiet, setShowQuiet] = useState(false);
 
+  // Built from ORDER so adding a severity can never leave a tile counting nothing.
   const counts = useMemo(
-    () => ({
-      critical: groups.filter((g) => g.severity === "critical").length,
-      warning: groups.filter((g) => g.severity === "warning").length,
-      ok: groups.filter((g) => g.severity === "ok").length,
-      quiet: groups.filter((g) => g.severity === "quiet").length,
-    }),
+    () =>
+      Object.fromEntries(ORDER.map((s) => [s, groups.filter((g) => g.severity === s).length])) as Record<
+        Severity,
+        number
+      >,
     [groups],
   );
 
@@ -97,7 +98,7 @@ export function Board({ groups, live, error, notice, linked, blocked }: Props) {
       )}
 
       {/* Summary tiles, also the filter */}
-      <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
         {ORDER.map((s) => {
           const look = SEVERITY[s];
           const active = filter === s;
@@ -249,14 +250,19 @@ function Card({
                   </span>
                   {g.owner ?? "Unassigned"}
                 </span>
-                <span className="inline-flex items-center gap-2">
-                  <span className="font-medium text-slate-700 tabular-nums">{humanMinutes(g.waitingMinutes)}</span>
-                  waiting
-                  <span className="h-1.5 w-20 overflow-hidden rounded-full bg-slate-100">
-                    <span className={`block h-full rounded-full ${look.stripe}`} style={{ width: `${pct}%` }} />
+                {/* A reply time means nothing in a group we cannot post in. */}
+                {g.canSend ? (
+                  <span className="inline-flex items-center gap-2">
+                    <span className="font-medium text-slate-700 tabular-nums">{humanMinutes(g.waitingMinutes)}</span>
+                    waiting
+                    <span className="h-1.5 w-20 overflow-hidden rounded-full bg-slate-100">
+                      <span className={`block h-full rounded-full ${look.stripe}`} style={{ width: `${pct}%` }} />
+                    </span>
+                    <span className="text-slate-400">reply within {humanMinutes(g.slaMinutes)}</span>
                   </span>
-                  <span className="text-slate-400">SLA {humanMinutes(g.slaMinutes)}</span>
-                </span>
+                ) : (
+                  <span className="text-slate-400">Read-only group</span>
+                )}
               </div>
 
               {g.last && (
@@ -271,14 +277,25 @@ function Card({
 
             {/* Actions: a row below on a phone, a column on the right on a wide screen. */}
             <div className="mt-3 flex shrink-0 gap-2 sm:mt-0">
-              <button
-                onClick={onToggle}
-                className={`flex-1 rounded-lg px-3 py-1.5 text-sm font-medium transition sm:flex-none ${
-                  open ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-                }`}
-              >
-                {open ? "Close" : "Reply"}
-              </button>
+              {/* An announcement group takes messages only from admins, so there is
+                  nothing to open here — WhatsApp would refuse the send. */}
+              {g.canSend ? (
+                <button
+                  onClick={onToggle}
+                  className={`flex-1 rounded-lg px-3 py-1.5 text-sm font-medium transition sm:flex-none ${
+                    open ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                  }`}
+                >
+                  {open ? "Close" : "Reply"}
+                </button>
+              ) : (
+                <span
+                  title="WhatsApp only lets admins post in this group"
+                  className="flex-1 cursor-default rounded-lg bg-slate-50 px-3 py-1.5 text-center text-sm font-medium text-slate-400 sm:flex-none"
+                >
+                  Admins only
+                </span>
+              )}
               <Link
                 href={`/groups/${g.id}`}
                 className="flex-1 rounded-lg px-3 py-1.5 text-center text-sm font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 sm:flex-none"
@@ -308,7 +325,14 @@ function Card({
 
           {open && (
             <div className="mt-3 border-t border-slate-100 pt-3">
-              <ReplyBox groupId={g.id} groupName={g.name} canSend={linked} blocked={blocked} compact autoFocus />
+              <ReplyBox
+                groupId={g.id}
+                groupName={g.name}
+                canSend={linked && g.canSend}
+                blocked={g.canSend ? blocked : "WhatsApp only lets admins post in this group."}
+                compact
+                autoFocus
+              />
             </div>
           )}
 
