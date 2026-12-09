@@ -6,6 +6,9 @@ import { initAuthCreds, BufferJSON, proto } from "@whiskeysockets/baileys";
 const encode = (value) => JSON.parse(JSON.stringify(value, BufferJSON.replacer));
 const decode = (value) => JSON.parse(JSON.stringify(value), BufferJSON.reviver);
 
+// How many key lookups fit comfortably in one request URL.
+const KEY_BATCH = 80;
+
 export async function useSupabaseAuthState(db) {
   const read = async (key) => {
     const { data, error } = await db.from("wa_session").select("value").eq("key", key).maybeSingle();
@@ -20,9 +23,18 @@ export async function useSupabaseAuthState(db) {
       const out = {};
       if (!ids.length) return out;
       const wanted = ids.map((id) => `${type}-${id}`);
-      const { data, error } = await db.from("wa_session").select("key, value").in("key", wanted);
-      if (error) throw new Error(`Reading WhatsApp keys failed: ${error.message}`);
-      for (const row of data ?? []) {
+      // These go into the URL, and a history sync asks for hundreds of keys at once,
+      // which overruns the server's URI limit. Ask in batches instead.
+      const rows = [];
+      for (let i = 0; i < wanted.length; i += KEY_BATCH) {
+        const { data, error } = await db
+          .from("wa_session")
+          .select("key, value")
+          .in("key", wanted.slice(i, i + KEY_BATCH));
+        if (error) throw new Error(`Reading WhatsApp keys failed: ${error.message}`);
+        rows.push(...(data ?? []));
+      }
+      for (const row of rows) {
         const id = row.key.slice(type.length + 1);
         let value = decode(row.value);
         if (type === "app-state-sync-key" && value) value = proto.Message.AppStateSyncKeyData.fromObject(value);

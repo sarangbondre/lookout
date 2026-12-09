@@ -337,8 +337,16 @@ const HISTORY_CHUNK = 500;
 // Archived state only reaches us with history or a live chats.update — it is a
 // per-person chat setting, not part of a group's metadata, so a sync cannot ask for it.
 async function storeArchived(chats) {
-  const rows = (chats ?? []).filter((c) => c?.id?.endsWith("@g.us") && typeof c.archive === "boolean");
+  const all = chats ?? [];
+  const rows = all.filter((c) => c?.id?.endsWith("@g.us") && typeof c.archive === "boolean");
+  if (all.length && !rows.length) {
+    // Worth saying: it means WhatsApp sent chat state that carried no archive flag,
+    // which looks identical to "nothing is archived" unless we say so.
+    const groups = all.filter((c) => c?.id?.endsWith("@g.us")).length;
+    console.log(`Chat state: ${all.length} chats (${groups} groups), none carrying an archive flag`);
+  }
   if (!rows.length) return 0;
+  console.log(`Chat state: ${rows.length} group chats carry an archive flag`);
   let changed = 0;
   for (const c of rows) {
     const id = groupIds.get(c.id);
@@ -363,8 +371,6 @@ async function storeHistory(messages, chats = []) {
   const missing = [...jids].filter((j) => !groupIds.has(j));
   if (missing.length) {
     const names = new Map((chats ?? []).map((c) => [c.id, c.name ?? c.subject]));
-    // Archiving a chat on the phone means "stop showing me this", so carry it across.
-    await storeArchived(chats);
     const rows = missing.map((j) => ({ wa_number_id: numberId, wa_group_id: j, name: names.get(j) ?? j.split("@")[0] }));
     const up = await db.from("groups").upsert(rows, { onConflict: "wa_group_id", ignoreDuplicates: true });
     if (up.error) console.error("history: adding groups failed:", up.error.message);
@@ -499,6 +505,10 @@ async function start() {
     if (gen !== generation) return;
     const pct = typeof progress === "number" ? ` (${Math.round(progress)}%)` : "";
     try {
+      // Chats carry the archived flag and arrive whether or not the batch has
+      // messages, so they are handled on their own.
+      const flipped = await storeArchived(chats);
+      if (flipped) console.log(`${flipped} group${flipped === 1 ? "" : "s"} marked archived or unarchived`);
       const saved = await storeHistory(messages, chats);
       if (saved || isLatest) console.log(`History sync${pct}: ${saved} messages saved${isLatest ? " — done" : ""}`);
     } catch (e) {
@@ -528,6 +538,11 @@ const defaultName = (d, id) => {
   const fromMime = d.mimetype?.split(";")[0]?.split("/")[1];
   return `whatsapp-${d.type}-${id.slice(0, 8)}.${fromMime || EXT[d.type] || "bin"}`;
 };
+
+async function countArchived() {
+  const { count } = await db.from("groups").select("id", { count: "exact", head: true }).eq("archived", true);
+  return count ?? 0;
+}
 
 const actions = {
   status: () => ({
@@ -631,6 +646,20 @@ const actions = {
       throw e;
     }
     return { body: res.body, mimetype: res.headers.get("content-type") || "image/jpeg" };
+  },
+  // Pull chat state (archived, pinned, muted) from WhatsApp again without re-linking.
+  // Archive lives in app state rather than group metadata, so this is the only way to
+  // learn it for chats that were already archived before Lookout started watching.
+  // The answer arrives as chats.update events, which storeArchived handles.
+  resyncChats: async () => {
+    if (!sock || state.status !== "connected") throw new Error("WhatsApp is not linked right now");
+    const before = await countArchived();
+    await sock.resyncAppState(["regular_high", "regular_low", "regular"], false);
+    // The events land asynchronously, so give them a moment before reporting.
+    await new Promise((r) => setTimeout(r, 4000));
+    const after = await countArchived();
+    console.log(`Chat resync done: ${after} archived group${after === 1 ? "" : "s"} (was ${before})`);
+    return { ok: true, archived: after, was: before };
   },
   relink: async () => {
     // Log this device out (if linked), forget the login, and show a fresh QR code.

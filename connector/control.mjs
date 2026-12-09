@@ -3,6 +3,7 @@
 //   GET  /status  -> link status, QR code (SVG), groups, recent log lines
 //   POST /sync    -> sync groups now
 //   POST /relink  -> log out, forget the login, show a fresh QR code
+//   POST /resync-chats -> ask WhatsApp for chat state again (archived, etc)
 //   POST /reply   -> send a message to a group: { groupId, text }
 //   GET  /media    -> stream one image/file from WhatsApp: ?id=<wa_message_id>
 //   GET  /icon     -> stream a group's picture: ?id=<group id>
@@ -49,6 +50,7 @@ export function startControlServer(port, actions) {
       if (route === "GET /status") return send(200, actions.status());
       if (route === "POST /sync") return send(200, await actions.sync());
       if (route === "POST /relink") return send(200, await actions.relink());
+      if (route === "POST /resync-chats") return send(200, await actions.resyncChats());
       if (route === "POST /reply") return send(200, await actions.reply(await readJson(req)));
       if (route === "GET /media") {
         // Streamed, not buffered: a video should not sit in memory on the way past.
