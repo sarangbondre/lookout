@@ -4,7 +4,7 @@ import { connection } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { ConnectPanel } from "../ui/connect-panel";
 
-export const metadata: Metadata = { title: "Connect WhatsApp · GroupWatch" };
+export const metadata: Metadata = { title: "Connect WhatsApp · Lookout" };
 
 export default function ConnectPage() {
   return (

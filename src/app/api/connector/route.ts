@@ -47,16 +47,29 @@ export async function GET() {
 export async function POST(req: NextRequest) {
   const user = await currentUser();
   if (!user) return NextResponse.json({ error: "Signed out" }, { status: 401 });
-  const { action } = (await req.json().catch(() => ({}))) as { action?: string };
-  if (action !== "sync" && action !== "relink") return NextResponse.json({ error: "Unknown action" }, { status: 400 });
+  const body = (await req.json().catch(() => ({}))) as { action?: string; groupId?: string; text?: string };
+  const { action } = body;
+  if (action !== "sync" && action !== "relink" && action !== "reply")
+    return NextResponse.json({ error: "Unknown action" }, { status: 400 });
+
+  // A reply carries what to send, and is never de-duplicated: two replies are two messages.
+  let payload: { groupId: string; text: string } | null = null;
+  if (action === "reply") {
+    const text = (body.text ?? "").trim();
+    if (!body.groupId || !text) return NextResponse.json({ error: "Nothing to send" }, { status: 400 });
+    if (text.length > 4000) return NextResponse.json({ error: "Message is too long" }, { status: 400 });
+    payload = { groupId: body.groupId, text };
+  }
 
   const db = adminDb();
-  // Don't pile up the same request while one is still waiting.
-  const { data: pending } = await db.from("connector_commands").select("id").eq("action", action).is("done_at", null).limit(1);
-  if (pending?.length) return NextResponse.json({ queued: true, id: pending[0].id });
+  if (!payload) {
+    // Don't pile up the same request while one is still waiting.
+    const { data: pending } = await db.from("connector_commands").select("id").eq("action", action).is("done_at", null).limit(1);
+    if (pending?.length) return NextResponse.json({ queued: true, id: pending[0].id });
+  }
   const { data, error } = await db
     .from("connector_commands")
-    .insert({ action, requested_by: user.email })
+    .insert({ action, requested_by: user.email, ...(payload ? { payload } : {}) })
     .select("id")
     .single();
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });

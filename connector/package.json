@@ -1,11 +1,11 @@
 {
   "name": "connector",
   "version": "1.0.0",
-  "description": "GroupWatch WhatsApp connector",
+  "description": "Lookout WhatsApp connector",
   "main": "index.mjs",
   "scripts": {
     "start": "node --env-file-if-exists=.env index.mjs",
-    "test": "node test-alerts.mjs && node test-control.mjs && node test-auth-state.mjs"
+    "test": "node test-alerts.mjs && node test-control.mjs && node test-auth-state.mjs && node test-history.mjs"
   },
   "keywords": [],
   "author": "",

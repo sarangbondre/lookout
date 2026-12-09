@@ -1,8 +1,8 @@
-// GroupWatch WhatsApp connector.
+// Lookout WhatsApp connector.
 // Logs in via QR, syncs all groups, and stores every message in Supabase.
 // Runs the same on your Mac or on a cloud host (Railway): the WhatsApp login, the live
 // status/QR code and the Connect-page buttons all go through Supabase.
-// Run: node --env-file=.env index.mjs   (or double-click GroupWatch.command)
+// Run: node --env-file=.env index.mjs   (or double-click Lookout.command)
 import makeWASocket, {
   useMultiFileAuthState,
   migrateAuthState,
@@ -17,6 +17,7 @@ import { runAlerts } from "./alerts.mjs";
 import { writeQrFile, clearQrFile, qrSvg } from "./qr-file.mjs";
 import { startControlServer } from "./control.mjs";
 import { useSupabaseAuthState, clearSupabaseAuthState } from "./supabase-auth-state.mjs";
+import { digits, textOf, usableHistory, historyRows } from "./history.mjs";
 import { appendFileSync, existsSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -159,7 +160,6 @@ async function openAuthStore() {
 }
 
 // ---------- Groups and messages ----------
-const digits = (jid = "") => jid.split("@")[0].split(":")[0];
 let numberId = null;
 let teamPhones = new Set();
 const groupIds = new Map(); // wa_group_id -> groups.id
@@ -268,22 +268,6 @@ async function applyGroupUpdates(updates) {
   }
 }
 
-function textOf(m) {
-  const c = m.message;
-  if (!c) return null;
-  return (
-    c.conversation ||
-    c.extendedTextMessage?.text ||
-    c.imageMessage?.caption ||
-    c.videoMessage?.caption ||
-    c.documentMessage?.caption ||
-    (c.imageMessage ? "[image]" : null) ||
-    (c.audioMessage ? "[voice note]" : null) ||
-    (c.documentMessage ? "[document]" : null) ||
-    null
-  );
-}
-
 async function storeMessage(s, m) {
   const jid = m.key.remoteJid;
   if (!jid?.endsWith("@g.us")) return; // groups only
@@ -327,6 +311,61 @@ async function storeMessage(s, m) {
   console.log(`Saved a ${isTeam ? "team" : "client"} message`);
 }
 
+// ---------- History backfill ----------
+// WhatsApp hands over a batch of past messages when a device links (and in chunks
+// afterwards). Without this the dashboard only ever knows what arrived since linking,
+// so every older group looks silent and triage has nothing to judge on.
+// This is a bulk path on purpose: one group lookup and chunked upserts, not a round
+// trip per message, because a first sync can carry thousands.
+const HISTORY_CHUNK = 500;
+
+async function storeHistory(messages, chats = []) {
+  const usable = usableHistory(messages);
+  if (!usable.length) return 0;
+
+  // Make sure every group in this batch has a row, so no message is dropped for
+  // want of one. Group names come from the history's own chat list when we have it.
+  const jids = new Set(usable.map((u) => u.jid));
+  if ([...jids].some((j) => !groupIds.has(j))) {
+    const { data } = await db.from("groups").select("id, wa_group_id");
+    for (const g of data ?? []) groupIds.set(g.wa_group_id, g.id);
+  }
+  const missing = [...jids].filter((j) => !groupIds.has(j));
+  if (missing.length) {
+    const names = new Map((chats ?? []).map((c) => [c.id, c.name ?? c.subject]));
+    const rows = missing.map((j) => ({ wa_number_id: numberId, wa_group_id: j, name: names.get(j) ?? j.split("@")[0] }));
+    const up = await db.from("groups").upsert(rows, { onConflict: "wa_group_id", ignoreDuplicates: true });
+    if (up.error) console.error("history: adding groups failed:", up.error.message);
+    const { data } = await db.from("groups").select("id, wa_group_id").in("wa_group_id", missing);
+    for (const g of data ?? []) groupIds.set(g.wa_group_id, g.id);
+    scheduleSync(5000); // pick up proper names and membership on the next sync
+  }
+
+  const rows = historyRows(usable, { groupIds, teamPhones });
+  if (!rows.length) return 0;
+
+  let saved = 0;
+  for (let i = 0; i < rows.length; i += HISTORY_CHUNK) {
+    const chunk = rows.slice(i, i + HISTORY_CHUNK);
+    const { error } = await db.from("messages").upsert(chunk, {
+      onConflict: "wa_message_id",
+      ignoreDuplicates: true,
+    });
+    if (error) {
+      setState({ lastError: `Saving history failed: ${error.message}` });
+      console.error("history chunk failed:", error.message);
+      break;
+    }
+    saved += chunk.length;
+  }
+  if (saved) {
+    const newest = rows.reduce((a, r) => (r.sent_at > a ? r.sent_at : a), state.lastMessageAt ?? "");
+    setState({ messagesStored: state.messagesStored + saved, lastMessageAt: newest || state.lastMessageAt });
+    console.log(`History: saved ${saved} past messages across ${jids.size} groups`);
+  }
+  return saved;
+}
+
 // ---------- Connection lifecycle ----------
 function stopSocket() {
   clearInterval(alertTimer);
@@ -362,7 +401,10 @@ async function start() {
   store ??= await openAuthStore();
   const { version } = await fetchLatestBaileysVersion();
   if (gen !== generation) return; // a newer start took over
-  const s = makeWASocket({ version, auth: store.auth, logger: log, syncFullHistory: false });
+  // syncFullHistory asks WhatsApp for past messages at link time, not just new ones.
+  // Without it the board can only see what arrived since linking, so older groups
+  // look silent. The history lands on 'messaging-history.set' below.
+  const s = makeWASocket({ version, auth: store.auth, logger: log, syncFullHistory: true });
   sock = s;
 
   s.ev.on("creds.update", () => store?.saveCreds().catch((e) => console.error(e.message)));
@@ -418,6 +460,21 @@ async function start() {
     for (const m of messages) await storeMessage(s, m).catch((e) => console.error(e.message));
   });
 
+  // Past messages, in chunks, after linking. This is what gives each group a trail.
+  s.ev.on("messaging-history.set", async ({ messages, chats, progress, isLatest }) => {
+    if (gen !== generation) return;
+    const pct = typeof progress === "number" ? ` (${Math.round(progress)}%)` : "";
+    try {
+      const saved = await storeHistory(messages, chats);
+      if (saved || isLatest) console.log(`History sync${pct}: ${saved} messages saved${isLatest ? " — done" : ""}`);
+    } catch (e) {
+      console.error("history sync failed:", e.message);
+    }
+  });
+  s.ev.on("messaging-history.status", ({ status }) => {
+    if (gen === generation && status === "complete") console.log("History sync complete");
+  });
+
   clearInterval(teamTimer);
   teamTimer = setInterval(() => loadTeam().catch(() => {}), 5 * 60 * 1000);
 }
@@ -440,6 +497,24 @@ const actions = {
     log: recent.slice(-12),
   }),
   sync: async () => ({ groups: await syncGroups({ manual: true }) }),
+  // Send a message to a group from the dashboard. The reply comes back through
+  // messages.upsert (fromMe), so it is stored as a team message like any other.
+  reply: async ({ groupId, text } = {}) => {
+    const body = typeof text === "string" ? text.trim() : "";
+    if (!groupId || !body) throw new Error("Nothing to send");
+    if (body.length > 4000) throw new Error("Message is too long");
+    if (!sock || state.status !== "connected") throw new Error("WhatsApp is not linked right now");
+    const { data: g, error } = await db
+      .from("groups")
+      .select("wa_group_id, name")
+      .eq("id", groupId)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    if (!g?.wa_group_id) throw new Error("That group isn't on this WhatsApp number");
+    await sock.sendMessage(g.wa_group_id, { text: body });
+    console.log(`Replied in ${g.name}`);
+    return { ok: true, group: g.name };
+  },
   relink: async () => {
     // Log this device out (if linked), forget the login, and show a fresh QR code.
     console.log("Relink requested from the Connect page");
@@ -463,7 +538,7 @@ async function pollCommands() {
   try {
     const { data, error } = await db
       .from("connector_commands")
-      .select("id, action")
+      .select("*") // "*" so this still works before 003_reply.sql adds payload
       .is("done_at", null)
       .order("created_at")
       .limit(5);
@@ -479,8 +554,13 @@ async function pollCommands() {
       if (!claimed?.length) continue;
       let result;
       try {
-        const r = await actions[cmd.action]?.();
-        result = cmd.action === "sync" ? `Synced ${r?.groups ?? 0} groups` : "Old link removed; new QR code coming";
+        const r = await actions[cmd.action]?.(cmd.payload ?? undefined);
+        result =
+          cmd.action === "sync"
+            ? `Synced ${r?.groups ?? 0} groups`
+            : cmd.action === "reply"
+              ? `Sent to ${r?.group ?? "the group"}`
+              : "Old link removed; new QR code coming";
       } catch (e) {
         result = `Failed: ${e.message}`;
       }

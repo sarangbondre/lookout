@@ -52,7 +52,7 @@ export async function runAlerts(sock, db, log = console) {
     } else if (res.severity === "critical" && !openId) {
       const { error } = await db.from("alerts").insert({ group_id: grp.id, severity: "critical", reason: res.reason });
       if (error) { log.error("alerts: insert failed", error.message); continue; }
-      const text = `GroupWatch: ${grp.name} needs attention\n${res.reason}\nOwner: ${grp.owner ?? "Unassigned"}`;
+      const text = `Lookout: ${grp.name} needs attention\n${res.reason}\nOwner: ${grp.owner ?? "Unassigned"}`;
       for (const phone of leaders) {
         await sock.sendMessage(`${phone}@s.whatsapp.net`, { text }).catch((e) =>
           log.error("alerts: send failed", phone, e.message),

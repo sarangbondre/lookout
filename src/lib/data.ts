@@ -2,7 +2,21 @@ import { createClient } from "@supabase/supabase-js";
 import { DEMO_GROUPS, type Group, type Msg } from "./triage";
 
 export type ThreadMsg = { sender: string; isTeam: boolean; body: string; at: string };
-export type Thread = { id: string; name: string; owner: string; slaMinutes: number; messages: ThreadMsg[]; live: boolean };
+
+// History messages usually arrive without a push name, so fall back to the sender's id.
+// WhatsApp increasingly identifies group members by a "LID" rather than their phone
+// number; a LID is longer than any real number, and showing it as "+<digits>" would be
+// a phone number that does not exist. Those get a neutral label instead.
+const MAX_PHONE_DIGITS = 13; // country code + number
+
+function senderName(name: string | null, phone: string | null, isTeam: boolean) {
+  if (name) return name;
+  if (isTeam) return "Your team";
+  if (!phone) return "Unknown";
+  if (phone.length <= MAX_PHONE_DIGITS) return `+${phone}`;
+  return `Member ·${phone.slice(-4)}`; // enough to tell members apart, without faking a number
+}
+export type Thread = { id: string; name: string; owner: string | null; slaMinutes: number; messages: ThreadMsg[]; live: boolean };
 
 // One group with its last 100 messages, oldest first. Demo fallback mirrors loadGroups.
 export async function loadThread(id: string): Promise<Thread | null> {
@@ -24,17 +38,22 @@ export async function loadThread(id: string): Promise<Thread | null> {
   const { data: g } = await db.from("groups").select("id, name, owner, sla_minutes").eq("id", id).maybeSingle();
   if (!g) return null;
   const { data: m } = await db
-    .from("messages").select("sender_name, is_team, body, sent_at")
+    .from("messages").select("sender_name, sender_phone, is_team, body, sent_at")
     .eq("group_id", id).order("sent_at", { ascending: false }).limit(100);
   return {
-    id: g.id, name: g.name, owner: g.owner ?? "Unassigned", slaMinutes: g.sla_minutes, live: true,
+    id: g.id, name: g.name, owner: g.owner, slaMinutes: g.sla_minutes, live: true,
     messages: (m ?? []).reverse().map((r) => ({
-      sender: r.sender_name ?? "Unknown", isTeam: r.is_team, body: r.body ?? "", at: r.sent_at,
+      sender: senderName(r.sender_name, r.sender_phone, r.is_team), isTeam: r.is_team, body: r.body ?? "", at: r.sent_at,
     })),
   };
 }
 
-export type Loaded = { groups: Group[]; live: boolean; error?: string };
+export type Loaded = { groups: Group[]; live: boolean; error?: string; notice?: string };
+
+// Ceiling on how many recent messages one dashboard load pulls. If a busy account
+// hits it, the oldest in the window are missing and some groups would look quiet,
+// so we say so rather than quietly showing the wrong thing.
+const MESSAGE_LIMIT = 10000;
 
 // Reads groups and recent messages from Supabase. Falls back to demo data when
 // SUPABASE_URL / SUPABASE_SERVICE_KEY are not set, so the dashboard always renders.
@@ -50,10 +69,10 @@ export async function loadGroups(): Promise<Loaded> {
       db.from("groups").select("id, name, kind, owner, sla_minutes, muted").eq("muted", false),
       db
         .from("messages")
-        .select("group_id, sender_name, is_team, body, sent_at")
+        .select("group_id, sender_name, sender_phone, is_team, body, sent_at")
         .gte("sent_at", since)
         .order("sent_at", { ascending: false })
-        .limit(5000),
+        .limit(MESSAGE_LIMIT),
     ]);
     if (g.error) throw new Error(g.error.message);
     if (m.error) throw new Error(m.error.message);
@@ -63,7 +82,7 @@ export async function loadGroups(): Promise<Loaded> {
     for (const r of m.data ?? []) {
       const list = byGroup.get(r.group_id) ?? [];
       list.push({
-        sender: r.sender_name ?? "Unknown",
+        sender: senderName(r.sender_name, r.sender_phone, r.is_team),
         isTeam: r.is_team,
         body: r.body ?? "",
         minutesAgo: Math.max(0, Math.round((now - new Date(r.sent_at).getTime()) / 60000)),
@@ -74,11 +93,18 @@ export async function loadGroups(): Promise<Loaded> {
       id: r.id,
       name: r.name,
       kind: r.kind === "internal" ? "internal" : "client",
-      owner: r.owner ?? "Unassigned",
+      owner: r.owner,
       slaMinutes: r.sla_minutes,
       messages: byGroup.get(r.id) ?? [],
     }));
-    return { groups, live: true };
+    const truncated = (m.data?.length ?? 0) >= MESSAGE_LIMIT;
+    return {
+      groups,
+      live: true,
+      notice: truncated
+        ? `Only the ${MESSAGE_LIMIT.toLocaleString()} most recent messages were read, so older ones in the last 7 days are not counted here.`
+        : undefined,
+    };
   } catch (e) {
     return { groups: DEMO_GROUPS, live: false, error: e instanceof Error ? e.message : String(e) };
   }

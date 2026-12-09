@@ -1,4 +1,4 @@
--- GroupWatch: run once in the Supabase SQL Editor, after schema.sql.
+-- Lookout: run once in the Supabase SQL Editor, after schema.sql.
 -- Lets the connector run anywhere (your Mac or a cloud host) and adds dashboard sign-in.
 -- Safe to run more than once.
 

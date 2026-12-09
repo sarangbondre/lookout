@@ -1,12 +1,13 @@
 {
-  "name": "groupwatch",
+  "name": "lookout",
   "version": "0.1.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "node src/lib/triage.test.ts && node src/lib/group-patch.test.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.0",

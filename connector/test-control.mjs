@@ -1,15 +1,23 @@
 import { startControlServer } from "./control.mjs";
 import { Writable } from "node:stream";
 let relinked = 0;
+let sent = null;
 const srv = startControlServer(3099, {
   status: () => ({ status: "qr", qrSvg: "<svg/>" }),
   sync: async () => { throw new Error("WhatsApp is not connected yet"); },
   relink: async () => { relinked++; return { ok: true }; },
+  reply: async ({ groupId, text } = {}) => {
+    if (!groupId || !text) throw new Error("Nothing to send");
+    sent = { groupId, text };
+    return { ok: true, group: "Acme" };
+  },
 });
 srv.on("error", () => {});
-function call(method, url, origin) {
+function call(method, url, origin, reqBody) {
   return new Promise((resolve) => {
     const req = { method, url, headers: origin ? { origin } : {} };
+    // Only /reply reads a body; make it async-iterable like a real request.
+    req[Symbol.asyncIterator] = async function* () { if (reqBody !== undefined) yield reqBody; };
     const headers = {}; let code = 200; let body = "";
     const res = {
       setHeader: (k, v) => { headers[k.toLowerCase()] = v; },
@@ -32,6 +40,13 @@ ok(r.code === 403 && relinked === 0, "POST from another website is refused");
 ok(r.headers["access-control-allow-origin"] === undefined, "no CORS header for other sites");
 r = await call("POST", "/relink", D);
 ok(r.code === 200 && relinked === 1, "POST /relink from the dashboard works");
+r = await call("POST", "/reply", D, JSON.stringify({ groupId: "g1", text: "On it" }));
+ok(r.code === 200 && sent?.groupId === "g1" && sent?.text === "On it", "POST /reply forwards the message");
+r = await call("POST", "/reply", D, JSON.stringify({ groupId: "g1" }));
+ok(r.code === 500 && r.json.error.includes("Nothing to send"), "POST /reply with no text is refused");
+sent = null;
+r = await call("POST", "/reply", "http://evil.example", JSON.stringify({ groupId: "g1", text: "hi" }));
+ok(r.code === 403 && sent === null, "POST /reply from another website is refused");
 r = await call("GET", "/nope");
 ok(r.code === 404, "unknown path is 404");
 r = await call("OPTIONS", "/relink", D);

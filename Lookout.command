@@ -1,23 +1,23 @@
 #!/bin/bash
-# GroupWatch launcher: double-click to start everything.
+# Lookout launcher: double-click to start everything.
 # Starts the WhatsApp connector and the dashboard, then opens the Connect page.
-# Keep this window open while you use GroupWatch; close it to stop everything.
+# Keep this window open while you use Lookout; close it to stop everything.
 
 # Run from the project folder if this file is inside it; otherwise (a Desktop copy) use the install path.
 HERE="$(cd "$(dirname "$0")" && pwd)"
 if [ -f "$HERE/package.json" ] && [ -d "$HERE/connector" ]; then
   APP_DIR="$HERE"
 else
-  APP_DIR="${GROUPWATCH_DIR:-/Users/sarang/Library/Application Support/Intent Studio/scratch/109103a9b88d4c5494a620e1bffac03d/work/groupwatch}"
+  APP_DIR="${LOOKOUT_DIR:-/Users/sarang/Library/Application Support/Intent Studio/scratch/109103a9b88d4c5494a620e1bffac03d/work/lookout}"
 fi
 # Use the bundled Node if present, otherwise the one on PATH.
 NODE="$APP_DIR/../tools/node/bin/node"
 [ -x "$NODE" ] || NODE="$(command -v node)"
-cd "$APP_DIR" || { echo "Can't find GroupWatch at $APP_DIR"; read -r -p "Press Enter to close."; exit 1; }
+cd "$APP_DIR" || { echo "Can't find Lookout at $APP_DIR"; read -r -p "Press Enter to close."; exit 1; }
 
 clear
 echo "==============================================="
-echo "  GroupWatch"
+echo "  Lookout"
 echo "  Keep this window open. Close it to stop."
 echo "==============================================="
 echo
@@ -34,7 +34,7 @@ fi
 
 cleanup() {
   echo
-  echo "Stopping GroupWatch..."
+  echo "Stopping Lookout..."
   kill "$CONNECTOR_PID" "$DASHBOARD_PID" 2>/dev/null
   pkill -f "env-file=.env index.mjs" 2>/dev/null
   pkill -f "next/dist/bin/next dev" 2>/dev/null

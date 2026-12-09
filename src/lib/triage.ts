@@ -3,42 +3,72 @@ export type Group = {
   id: string;
   name: string;
   kind: "client" | "internal";
-  owner: string;
+  owner: string | null; // null means nobody has been named yet
   slaMinutes: number;
   messages: Msg[]; // newest first
 };
-export type Severity = "critical" | "warning" | "ok";
+// "quiet" means we have nothing to judge on — no messages in the window at all.
+// It is deliberately NOT "ok": a group nobody has written in is not a group that was handled.
+export type Severity = "critical" | "warning" | "ok" | "quiet";
 export type Triaged = Group & {
   severity: Severity;
   reason: string;
   waitingMinutes: number; // minutes the latest client message has gone unanswered
+  neverAnswered: boolean; // no team message anywhere in the loaded history
   last: Msg | undefined;
 };
 
 const ESCALATION = /\b(urgent|asap|escalat\w*|outage|down|not working|broken|refund|legal|cancel\w*|angry|unacceptable|critical|blocker)\b/i;
 
+// 140 -> "2h 20m", so a long wait reads at a glance.
+export function humanMinutes(min: number) {
+  if (!min) return "—";
+  if (min < 60) return `${min}m`;
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return m ? `${h}h ${m}m` : `${h}h`;
+}
+
 export function triage(g: Group): Triaged {
   const last = g.messages[0];
+
+  // Nothing to go on. Saying "on track" here would be a guess dressed up as an answer,
+  // and it used to push silent groups to the top of the board.
+  if (!g.messages.length) {
+    return {
+      ...g,
+      severity: "quiet",
+      reason: "No messages in the last 7 days",
+      waitingMinutes: 0,
+      neverAnswered: false,
+      last,
+    };
+  }
+
   // Unanswered = newest messages from outside the team, back to the last team reply.
   const lastTeamIdx = g.messages.findIndex((m) => m.isTeam);
-  const pending = lastTeamIdx === -1 ? g.messages : g.messages.slice(0, lastTeamIdx);
+  const neverAnswered = lastTeamIdx === -1;
+  const pending = neverAnswered ? g.messages : g.messages.slice(0, lastTeamIdx);
   const oldestPending = pending.length ? pending[pending.length - 1] : undefined;
   const waitingMinutes = oldestPending ? oldestPending.minutesAgo : 0;
   const hit = pending.find((m) => ESCALATION.test(m.body));
 
+  // A group your team has never answered is worth saying out loud, whatever the wait.
+  const tail = neverAnswered && pending.length ? " — your team has never replied here" : "";
+
   let severity: Severity = "ok";
-  let reason = pending.length ? "Waiting for a reply, within SLA" : "Team has replied";
+  let reason = pending.length ? `Waiting for a reply, still within SLA${tail}` : "Your team has replied";
   if (hit) {
     severity = "critical";
-    reason = `Escalation language: "${hit.body.slice(0, 60)}"`;
+    reason = `Escalation words: “${hit.body.slice(0, 70)}”`;
   } else if (waitingMinutes > g.slaMinutes * 2) {
     severity = "critical";
-    reason = `Unanswered ${waitingMinutes} min (SLA ${g.slaMinutes})`;
+    reason = `No reply for ${humanMinutes(waitingMinutes)} — more than twice the SLA${tail}`;
   } else if (waitingMinutes > g.slaMinutes) {
     severity = "warning";
-    reason = `Unanswered ${waitingMinutes} min (SLA ${g.slaMinutes})`;
+    reason = `No reply for ${humanMinutes(waitingMinutes)} — past the SLA${tail}`;
   }
-  return { ...g, severity, reason, waitingMinutes, last };
+  return { ...g, severity, reason, waitingMinutes, neverAnswered, last };
 }
 
 export const DEMO_GROUPS: Group[] = [

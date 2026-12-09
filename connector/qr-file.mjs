@@ -25,7 +25,7 @@ export function qrSvg(text, cell = 8, quiet = 4) {
 }
 
 export function writeQrFile(text) {
-  const html = `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="20"><title>GroupWatch – link WhatsApp</title>
+  const html = `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="20"><title>Lookout – link WhatsApp</title>
 <body style="font-family:system-ui;text-align:center;padding:24px">
 <h2>Scan with the company phone</h2>
 <p>WhatsApp › Linked devices › Link a device. The code changes about every 20 seconds; this page reloads itself.</p>

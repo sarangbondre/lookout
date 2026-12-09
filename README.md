@@ -1,4 +1,4 @@
-# GroupWatch
+# Lookout
 
 Watch and manage your company's WhatsApp groups from one web page: a Next.js dashboard, a Supabase database and a small WhatsApp connector.
 
@@ -10,7 +10,7 @@ The connector keeps its WhatsApp login, its live status / QR code and the Connec
 
 ## 1. Supabase (once)
 1. Create a project at supabase.com.
-2. SQL Editor → run `supabase/schema.sql`, then `supabase/002_cloud.sql`.
+2. SQL Editor → run `supabase/schema.sql`, then `supabase/002_cloud.sql`, then `supabase/003_reply.sql`.
 3. Project Settings → API keys: copy the **Project URL** and the **secret (service_role) key**. Keep the key secret.
 4. Authentication → URL Configuration:
    - **Site URL**: your dashboard address (e.g. `https://lookout.vercel.app`).
@@ -45,11 +45,13 @@ WhatsApp is stricter with data-centre addresses than home internet. If the numbe
 cp .env.local.example .env.local          # dashboard (add DASHBOARD_AUTH=off to skip sign-in locally)
 cp connector/.env.example connector/.env  # connector
 ```
-Put the URL and key in both files, then double-click **GroupWatch.command**. It starts both parts and opens http://localhost:3000/connect. Keep its window open; closing it stops everything.
+Put the URL and key in both files, then double-click **Lookout.command**. It starts both parts and opens http://localhost:3000/connect. Keep its window open; closing it stops everything.
 
 ## Using it
-- **Connect WhatsApp**: scan the QR code with the company phone (WhatsApp → Linked devices → Link a device). Groups sync by themselves; **Sync groups now** forces it; **Link a different phone** forgets the login and shows a new code (this also happens automatically if the device is removed on the phone).
-- **Dashboard**: groups sorted by what needs attention; refreshes every 20 seconds. A group turns red on escalation words (urgent, asap, down, refund, cancel...) or when a client waits more than twice its SLA; amber past its SLA. Messages from the linked phone or from people in `team_members` count as team replies and clear the flag.
+- **First run**: until a phone is linked, every visit lands on **Connect WhatsApp** — the QR code with the steps to follow on the phone. Scan it (WhatsApp → Linked devices → Link a device); once the groups are in, Lookout moves you to the dashboard by itself.
+- **Connect WhatsApp**: **Sync groups now** forces a sync; **Link a different phone** forgets the login and shows a new code (this also happens automatically if the device is removed on the phone).
+- **Dashboard**: groups sorted by what needs attention; refreshes every 20 seconds. Each group is **Escalate** (leadership should step in), **Overdue** (ops should reply now) or **On track**. A group escalates on escalation words (urgent, asap, down, refund, cancel...) or when a client waits more than twice its SLA; it goes overdue past its SLA. Messages from the linked phone or from people in `team_members` count as team replies and clear the flag. Tap a tile to filter, or search by group or owner.
+- **Replying**: hit **Reply** on any group card, or open the group and use the box under the thread. The message goes to the whole group from the linked company number, and shows up in the thread a few seconds later like any other team reply. Needs `supabase/003_reply.sql` and a linked phone.
 - A red banner appears on every page when the connector isn't running.
 
 Leadership WhatsApp alerts: add your team, then set `ALERTS_ENABLED=true` on the connector.

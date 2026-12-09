@@ -3,9 +3,26 @@
 //   GET  /status  -> link status, QR code (SVG), groups, recent log lines
 //   POST /sync    -> sync groups now
 //   POST /relink  -> log out, forget the login, show a fresh QR code
+//   POST /reply   -> send a message to a group: { groupId, text }
 import http from "node:http";
 
 const ALLOWED_ORIGINS = new Set(["http://localhost:3000", "http://127.0.0.1:3000"]);
+const MAX_BODY = 16 * 1024;
+
+// Reads a small JSON request body. Only /reply needs one.
+async function readJson(req) {
+  let raw = "";
+  for await (const chunk of req) {
+    raw += chunk;
+    if (raw.length > MAX_BODY) throw new Error("Message is too long");
+  }
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new Error("Could not read the request");
+  }
+}
 
 export function startControlServer(port, actions) {
   const server = http.createServer(async (req, res) => {
@@ -30,6 +47,7 @@ export function startControlServer(port, actions) {
       if (route === "GET /status") return send(200, actions.status());
       if (route === "POST /sync") return send(200, await actions.sync());
       if (route === "POST /relink") return send(200, await actions.relink());
+      if (route === "POST /reply") return send(200, await actions.reply(await readJson(req)));
       return send(404, { error: "Not found" });
     } catch (e) {
       return send(500, { error: e?.message ?? String(e) });

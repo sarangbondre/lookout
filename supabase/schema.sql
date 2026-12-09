@@ -1,4 +1,4 @@
--- GroupWatch schema (Supabase / Postgres)
+-- Lookout schema (Supabase / Postgres)
 create table if not exists wa_numbers (
   id uuid primary key default gen_random_uuid(),
   label text not null,
