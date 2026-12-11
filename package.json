@@ -7,11 +7,12 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node src/lib/triage.test.ts && node src/lib/group-patch.test.ts"
+    "test": "node src/lib/triage.test.ts && node src/lib/group-patch.test.ts",
+    "test:db": "node --env-file-if-exists=.env.local src/lib/session.test.ts"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.120.0",
     "next": "16.5.0",
+    "nodemailer": "^10.6.6",
     "pg": "^8.23.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"
@@ -19,6 +20,7 @@
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",
     "@types/node": "^20",
+    "@types/nodemailer": "^8.0.2",
     "@types/pg": "^8.23.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",

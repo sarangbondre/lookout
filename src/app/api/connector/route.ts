@@ -1,25 +1,52 @@
 // Connect page data: the connector's live status (GET) and its buttons (POST).
-// Everything goes through Supabase, so it works wherever the connector runs.
+// Everything goes through the database, so it works wherever the connector runs.
 import { connection, NextResponse, type NextRequest } from "next/server";
-import { adminDb, currentUser } from "@/lib/auth";
+import { currentUser } from "@/lib/auth";
+import { many, maybeOne, one } from "@/lib/db";
 
 const STALE_MS = 45 * 1000; // no heartbeat for this long = connector not running
+
+type StatusRow = {
+  status: string | null;
+  qr: string | null;
+  qr_at: Date | null;
+  phone: string | null;
+  label: string | null;
+  host: string | null;
+  connected_at: Date | null;
+  groups: unknown;
+  last_sync_at: Date | null;
+  syncing: boolean | null;
+  messages_stored: number | null;
+  last_message_at: Date | null;
+  last_error: string | null;
+  heartbeat_at: Date | null;
+  log: unknown;
+};
 
 export async function GET() {
   await connection(); // always live, never prerendered
   const user = await currentUser();
   if (!user) return NextResponse.json({ error: "Signed out" }, { status: 401 });
 
-  const db = adminDb();
-  const [{ data, error }, cmds] = await Promise.all([
-    db.from("connector_status").select("*").eq("id", 1).maybeSingle(),
-    db.from("connector_commands").select("id, action, created_at, done_at, result").order("created_at", { ascending: false }).limit(3),
-  ]);
-  if (error) {
-    // Tables from supabase/002_cloud.sql are missing.
-    return NextResponse.json({ setup: "missing", error: error.message }, { headers: { "Cache-Control": "no-store" } });
+  let data: StatusRow | null;
+  let cmds: unknown[];
+  try {
+    [data, cmds] = await Promise.all([
+      maybeOne<StatusRow>(`select * from connector_status where id = 1`),
+      many(`select id, action, created_at, done_at, result
+              from connector_commands order by created_at desc limit 3`),
+    ]);
+  } catch (e) {
+    // The connector tables have not been created yet.
+    return NextResponse.json(
+      { setup: "missing", error: e instanceof Error ? e.message : String(e) },
+      { headers: { "Cache-Control": "no-store" } },
+    );
   }
-  const running = !!data?.heartbeat_at && Date.now() - new Date(data.heartbeat_at).getTime() < STALE_MS && data.status !== "offline";
+
+  const running =
+    !!data?.heartbeat_at && Date.now() - new Date(data.heartbeat_at).getTime() < STALE_MS && data.status !== "offline";
   return NextResponse.json(
     {
       running,
@@ -38,7 +65,7 @@ export async function GET() {
       lastError: data?.last_error ?? null,
       heartbeatAt: data?.heartbeat_at ?? null,
       log: data?.log ?? [],
-      commands: cmds.data ?? [],
+      commands: cmds,
     },
     { headers: { "Cache-Control": "no-store" } },
   );
@@ -61,24 +88,29 @@ export async function POST(req: NextRequest) {
     payload = { groupId: body.groupId, text };
   }
 
-  const db = adminDb();
-  if (payload) {
-    // WhatsApp refuses a message to an announcement group from a non-admin, so don't
-    // queue one. The UI hides the Reply box too; this covers a direct call.
-    const { data: g } = await db.from("groups").select("can_send").eq("id", payload.groupId).maybeSingle();
-    if (g?.can_send === false)
-      return NextResponse.json({ error: "Only admins can post in that group" }, { status: 403 });
+  try {
+    if (payload) {
+      // WhatsApp refuses a message to an announcement group from a non-admin, so don't
+      // queue one. The UI hides the Reply box too; this covers a direct call.
+      const g = await maybeOne<{ can_send: boolean }>(`select can_send from groups where id = $1`, [payload.groupId]);
+      if (g?.can_send === false)
+        return NextResponse.json({ error: "Only admins can post in that group" }, { status: 403 });
+    } else {
+      // Don't pile up the same request while one is still waiting.
+      const pending = await maybeOne<{ id: string }>(
+        `select id from connector_commands where action = $1 and done_at is null limit 1`,
+        [action],
+      );
+      if (pending) return NextResponse.json({ queued: true, id: pending.id });
+    }
+
+    const row = await one<{ id: string }>(
+      `insert into connector_commands (action, requested_by, payload)
+       values ($1, $2, $3) returning id`,
+      [action, user.email, payload ? JSON.stringify(payload) : null],
+    );
+    return NextResponse.json({ queued: true, id: row.id });
+  } catch (e) {
+    return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 500 });
   }
-  if (!payload) {
-    // Don't pile up the same request while one is still waiting.
-    const { data: pending } = await db.from("connector_commands").select("id").eq("action", action).is("done_at", null).limit(1);
-    if (pending?.length) return NextResponse.json({ queued: true, id: pending[0].id });
-  }
-  const { data, error } = await db
-    .from("connector_commands")
-    .insert({ action, requested_by: user.email, ...(payload ? { payload } : {}) })
-    .select("id")
-    .single();
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ queued: true, id: data.id });
 }

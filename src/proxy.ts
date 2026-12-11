@@ -1,19 +1,12 @@
-// Runs before every page: sends signed-out visitors to /login and quietly refreshes
-// an expiring session. The real access check happens on the server (src/lib/auth.ts).
+// Runs before every page: sends signed-out visitors to /login.
+//
+// This only looks for the session cookie. Whether that session is real, still
+// valid, and belongs to somebody who has not been deactivated is decided on the
+// server by currentUser() in src/lib/auth.ts, which reads the database — which
+// this cannot do. Treat a cookie here as "worth asking about", nothing more.
 import { NextResponse, type NextRequest } from "next/server";
 
-const ACCESS = "gw_at";
-const REFRESH = "gw_rt";
-
-function expiresSoon(jwt: string | undefined) {
-  if (!jwt) return true;
-  try {
-    const payload = JSON.parse(atob(jwt.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
-    return typeof payload.exp !== "number" || payload.exp * 1000 < Date.now() + 60_000;
-  } catch {
-    return true;
-  }
-}
+const SESSION = "lookout_session";
 
 function toLogin(req: NextRequest) {
   const path = req.nextUrl.pathname;
@@ -21,37 +14,14 @@ function toLogin(req: NextRequest) {
   const url = new URL("/login", req.url);
   url.searchParams.set("next", path + req.nextUrl.search);
   const res = NextResponse.redirect(url);
-  res.cookies.delete(ACCESS);
-  res.cookies.delete(REFRESH);
+  res.cookies.delete(SESSION);
   return res;
 }
 
 export async function proxy(req: NextRequest) {
   if (process.env.DASHBOARD_AUTH === "off") return NextResponse.next();
-
-  const access = req.cookies.get(ACCESS)?.value;
-  const refresh = req.cookies.get(REFRESH)?.value;
-  if (!refresh && !access) return toLogin(req);
-  if (!expiresSoon(access)) return NextResponse.next();
-  if (!refresh) return toLogin(req);
-
-  // Access token missing or about to expire: refresh it.
-  const r = await fetch(`${process.env.SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
-    method: "POST",
-    headers: { apikey: process.env.SUPABASE_SERVICE_KEY ?? "", "Content-Type": "application/json" },
-    body: JSON.stringify({ refresh_token: refresh }),
-  }).catch(() => null);
-  if (!r?.ok) return toLogin(req);
-  const s = (await r.json()) as { access_token: string; refresh_token: string; expires_in: number };
-
-  // Pass the fresh token to this request's server code, and save it in the browser.
-  req.cookies.set(ACCESS, s.access_token);
-  req.cookies.set(REFRESH, s.refresh_token);
-  const res = NextResponse.next({ request: { headers: req.headers } });
-  const base = { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax" as const, path: "/" };
-  res.cookies.set(ACCESS, s.access_token, { ...base, maxAge: s.expires_in });
-  res.cookies.set(REFRESH, s.refresh_token, { ...base, maxAge: 60 * 60 * 24 * 30 });
-  return res;
+  if (!req.cookies.get(SESSION)?.value) return toLogin(req);
+  return NextResponse.next();
 }
 
 export const config = {
