@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "eslint",
     "test": "node src/lib/triage.test.ts && node src/lib/group-patch.test.ts",
-    "test:db": "node --env-file-if-exists=.env.local src/lib/session.test.ts"
+    "test:db": "node --env-file-if-exists=.env.local scripts/run-db-tests.mjs",
+    "check:email": "node --env-file-if-exists=.env.local scripts/check-email.mjs"
   },
   "dependencies": {
     "next": "16.5.0",

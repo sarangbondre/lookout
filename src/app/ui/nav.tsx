@@ -12,21 +12,16 @@ export function Nav() {
   return <Bar path={path} />;
 }
 
+// The MOB wordmark, with "Lookout" as the quieter half — this is an internal
+// tool belonging to Mad Over Buildings, so the company comes first and the tool
+// reads as a section of it.
 function Logo() {
   return (
-    <Link href="/" className="mr-2 flex items-center gap-2">
-      <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900">
-        <svg viewBox="0 0 24 24" className="h-4 w-4 text-white" fill="none" aria-hidden="true">
-          <path
-            d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z"
-            stroke="currentColor"
-            strokeWidth="1.8"
-            strokeLinejoin="round"
-          />
-          <circle cx="12" cy="12" r="2.6" fill="currentColor" />
-        </svg>
-      </span>
-      <span className="text-[15px] font-semibold tracking-tight text-slate-900">Lookout</span>
+    <Link href="/" className="mr-3 flex items-center gap-2.5">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src="/brand/mobLogo-dark.svg" alt="Mad Over Buildings" className="h-7 w-auto" />
+      <span className="hidden h-5 w-px bg-slate-200 sm:block" />
+      <span className="hidden text-[15px] font-semibold tracking-tight text-slate-500 sm:block">Lookout</span>
     </Link>
   );
 }
@@ -71,6 +66,7 @@ function Bar({ path }: { path: string }) {
           {/* Until a phone is linked there is no dashboard to show: onboarding only. */}
           {linked && tab("/", "Dashboard")}
           {linked && tab("/setup", "Groups")}
+          {linked && tab("/people", "People")}
           {tab("/connect", linked ? "WhatsApp" : "Connect WhatsApp")}
           <Link
             href="/connect"

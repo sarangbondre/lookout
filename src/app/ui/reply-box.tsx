@@ -73,12 +73,12 @@ export function ReplyBox({ groupId, groupName, canSend, blocked, compact, autoFo
           rows={compact ? 2 : 3}
           maxLength={4000}
           placeholder={`Reply in ${groupName}…`}
-          className="min-h-[44px] flex-1 resize-y rounded-xl border-0 bg-slate-100 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:ring-2 focus:ring-indigo-400 focus:outline-none"
+          className="min-h-[44px] flex-1 resize-y rounded-xl border-0 bg-slate-100 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:ring-2 focus:ring-brand-500 focus:outline-none"
         />
         <button
           onClick={send}
           disabled={!text.trim() || state === "sending"}
-          className="shrink-0 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-indigo-500 disabled:bg-slate-200 disabled:text-slate-400"
+          className="shrink-0 rounded-xl bg-brand-500 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-brand-400 disabled:bg-slate-200 disabled:text-slate-400"
         >
           {state === "sending" ? "Sending…" : "Send"}
         </button>

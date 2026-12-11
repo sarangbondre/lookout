@@ -7,8 +7,9 @@
 // of whenever a token would have run out.
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { maybeOne, one, run } from "./db";
+import { maybeOne, one } from "./db";
 import { sendSignInEmail } from "./email";
+import { orgName } from "./org";
 import { endSession, issueLoginToken, spendLoginToken, startSession, userForSession, type Role, type User } from "./session";
 
 export const SESSION_COOKIE = "lookout_session";
@@ -146,19 +147,5 @@ export async function requireRole(role: Role, path = "/"): Promise<SessionUser> 
 }
 
 // ------------------------------------------------------------------- the org
-
-export async function orgName() {
-  try {
-    const row = await maybeOne<{ name: string }>(`select name from org where id = 1`);
-    return row?.name ?? "Lookout";
-  } catch {
-    return "Lookout";
-  }
-}
-
-export async function setOrgName(name: string) {
-  const clean = name.trim().slice(0, 100);
-  if (!clean) return false;
-  await run(`update org set name = $1 where id = 1`, [clean]);
-  return true;
-}
+// Lives in org.ts now; re-exported so existing callers keep working.
+export { orgName, setOrgName } from "./org";

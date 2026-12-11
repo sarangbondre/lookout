@@ -84,15 +84,15 @@ export function SetupList({ groups: initial }: { groups: SetupGroup[] }) {
 
       {/* The fast path for an account with hundreds of groups. */}
       {muted === 0 && groups.length > 20 && (
-        <div className="mb-6 flex flex-wrap items-center gap-3 rounded-2xl bg-indigo-50 p-4 ring-1 ring-indigo-200">
-          <p className="flex-1 text-sm text-indigo-900">
+        <div className="mb-6 flex flex-wrap items-center gap-3 rounded-2xl bg-brand-50 p-4 ring-1 ring-brand-200">
+          <p className="flex-1 text-sm text-brand-700">
             All {groups.length} groups are being watched. Quickest way: mute everything, then switch on just the ones
             that are work.
           </p>
           <button
             onClick={() => apply(groups.map((g) => g.id), { muted: true })}
             disabled={busy}
-            className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-500 disabled:opacity-50"
+            className="rounded-lg bg-brand-500 px-4 py-2 text-sm font-medium text-white transition hover:bg-brand-400 disabled:opacity-50"
           >
             Mute all {groups.length}
           </button>
@@ -128,7 +128,7 @@ export function SetupList({ groups: initial }: { groups: SetupGroup[] }) {
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Search groups"
-          className="w-full rounded-full border-0 bg-white px-4 py-2 text-sm ring-1 ring-slate-200 placeholder:text-slate-400 focus:ring-2 focus:ring-indigo-400 focus:outline-none sm:max-w-xs"
+          className="w-full rounded-full border-0 bg-white px-4 py-2 text-sm ring-1 ring-slate-200 placeholder:text-slate-400 focus:ring-2 focus:ring-brand-500 focus:outline-none sm:max-w-xs"
         />
         <Link
           href="/"
@@ -164,7 +164,7 @@ export function SetupList({ groups: initial }: { groups: SetupGroup[] }) {
               value=""
               disabled={busy}
               onChange={(e) => e.target.value && apply(selectedIds, { slaMinutes: Number(e.target.value) })}
-              className="rounded-lg border-0 bg-slate-100 px-2.5 py-1.5 text-xs text-slate-700 focus:ring-2 focus:ring-indigo-400 focus:outline-none"
+              className="rounded-lg border-0 bg-slate-100 px-2.5 py-1.5 text-xs text-slate-700 focus:ring-2 focus:ring-brand-500 focus:outline-none"
             >
               <option value="">Reply within…</option>
               {SLA_CHOICES.map((c) => (
@@ -177,7 +177,7 @@ export function SetupList({ groups: initial }: { groups: SetupGroup[] }) {
               value=""
               disabled={busy}
               onChange={(e) => e.target.value && apply(selectedIds, { kind: e.target.value as "client" | "internal" })}
-              className="rounded-lg border-0 bg-slate-100 px-2.5 py-1.5 text-xs text-slate-700 focus:ring-2 focus:ring-indigo-400 focus:outline-none"
+              className="rounded-lg border-0 bg-slate-100 px-2.5 py-1.5 text-xs text-slate-700 focus:ring-2 focus:ring-brand-500 focus:outline-none"
             >
               <option value="">Type…</option>
               <option value="client">Client</option>

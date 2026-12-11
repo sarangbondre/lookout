@@ -37,7 +37,7 @@ export type SettingsGroup = {
   muted: boolean;
 };
 
-const field = "rounded-lg border-0 bg-slate-100 px-2.5 py-1.5 text-sm text-slate-900 focus:bg-white focus:ring-2 focus:ring-indigo-400 focus:outline-none";
+const field = "rounded-lg border-0 bg-slate-100 px-2.5 py-1.5 text-sm text-slate-900 focus:bg-white focus:ring-2 focus:ring-brand-500 focus:outline-none";
 
 // The controls behind the gear on a group card and on a group's own page.
 export function GroupSettings({ group, onSaved }: { group: SettingsGroup; onSaved?: () => void }) {

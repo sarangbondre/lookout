@@ -68,29 +68,44 @@ export function Board({ groups, live, error, notice, linked, blocked }: Props) {
 
   return (
     <main className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6">
-      {/* Heading */}
-      <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-3xl font-semibold tracking-tight text-slate-900">Groups</h1>
-          <p className="mt-1 text-sm text-slate-500">
-            {needsYou === 0
-              ? `Nothing is waiting on your team. ${groups.length} ${groups.length === 1 ? "group" : "groups"} watched.`
-              : `${needsYou} ${needsYou === 1 ? "group needs" : "groups need"} a reply right now, of ${groups.length} watched.`}
-          </p>
+      {/* The one number that matters, carried on the MOB navy so it reads from
+          across the room — the same treatment the website gives its headline. */}
+      <section className="mb-6 overflow-hidden rounded-2xl bg-slate-900 px-5 py-6 text-white sm:px-7 sm:py-7">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <p className="text-xs font-semibold tracking-[0.14em] text-brand-200 uppercase">Customer groups</p>
+            <h1 className="mt-2 text-3xl font-bold tracking-tight sm:text-4xl">
+              {needsYou === 0 ? (
+                <>
+                  Nothing is waiting <span className="text-emerald-500">right now</span>
+                </>
+              ) : (
+                <>
+                  <span className="text-amber-500">{needsYou}</span>{" "}
+                  {needsYou === 1 ? "group needs" : "groups need"} a reply
+                </>
+              )}
+            </h1>
+            <p className="mt-2 text-sm text-slate-300">
+              {groups.length} {groups.length === 1 ? "group" : "groups"} watched on your company number.
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ${
+                live ? "bg-emerald-500/15 text-emerald-500 ring-1 ring-emerald-500/30" : "bg-white/10 text-slate-300 ring-1 ring-white/20"
+              }`}
+              title={error ? `Database error: ${error}` : undefined}
+            >
+              <span className={`h-1.5 w-1.5 rounded-full ${live ? "bg-emerald-500" : "bg-slate-400"}`} />
+              {live ? "Live" : "Demo data"}
+            </span>
+            <span className="text-xs text-slate-400">
+              <AutoRefresh seconds={20} />
+            </span>
+          </div>
         </div>
-        <div className="flex items-center gap-3">
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${
-              live ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200" : "bg-slate-100 text-slate-500 ring-1 ring-slate-200"
-            }`}
-            title={error ? `Supabase error: ${error}` : undefined}
-          >
-            <span className={`h-1.5 w-1.5 rounded-full ${live ? "bg-emerald-500" : "bg-slate-400"}`} />
-            {live ? "Live" : "Demo data"}
-          </span>
-          <AutoRefresh seconds={20} />
-        </div>
-      </div>
+      </section>
 
       {(notice || error) && (
         <p className="mb-4 rounded-xl bg-amber-50 px-4 py-2.5 text-sm text-amber-800 ring-1 ring-amber-200">
@@ -133,7 +148,7 @@ export function Board({ groups, live, error, notice, linked, blocked }: Props) {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search groups or owners"
-            className="w-full rounded-full border-0 bg-white py-2 pr-3 pl-9 text-sm ring-1 ring-slate-200 placeholder:text-slate-400 focus:ring-2 focus:ring-indigo-400 focus:outline-none"
+            className="w-full rounded-full border-0 bg-white py-2 pr-3 pl-9 text-sm ring-1 ring-slate-200 placeholder:text-slate-400 focus:ring-2 focus:ring-brand-500 focus:outline-none"
           />
         </div>
         <div className="thin-scroll flex gap-1 self-start overflow-x-auto rounded-full bg-white p-1 ring-1 ring-slate-200">
@@ -217,7 +232,7 @@ function Card({
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <Link
                       href={`/groups/${g.id}`}
-                      className="truncate font-semibold text-slate-900 hover:text-indigo-600"
+                      className="truncate font-semibold text-slate-900 hover:text-brand-600"
                     >
                       {g.name}
                     </Link>
@@ -229,7 +244,7 @@ function Card({
                       {look.label}
                     </span>
                     {g.neverAnswered && (
-                      <span className="rounded-full bg-violet-50 px-2 py-0.5 text-[11px] font-medium text-violet-700 ring-1 ring-violet-200">
+                      <span className="rounded-full bg-brand-50 px-2 py-0.5 text-[11px] font-medium text-brand-600 ring-1 ring-brand-200">
                         Never replied
                       </span>
                     )}

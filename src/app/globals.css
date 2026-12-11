@@ -1,8 +1,63 @@
 @import "tailwindcss";
 
+/*
+ * Mad Over Buildings house style.
+ *
+ * Taken from madoverbuildings.com: Inter throughout, the blue of the MOB mark,
+ * a deep navy for solid surfaces and headings, and the green and amber used on
+ * their badges. The whole dashboard is built on Tailwind's slate, emerald and
+ * amber ramps, so rather than touching a hundred class names those ramps are
+ * redefined here — every existing `bg-slate-900` becomes MOB navy, and so on.
+ * Changing the brand later means changing this block, nothing else.
+ */
+@theme {
+  /* The MOB mark. Links, focus rings, anything that says "this is ours". */
+  --color-brand-50: #e9f1fe;
+  --color-brand-100: #cfe0fd;
+  --color-brand-200: #a3c4fb;
+  --color-brand-400: #2a7bea;
+  --color-brand-500: #0360e5;
+  --color-brand-600: #0350c2;
+  --color-brand-700: #02409b;
+
+  /* Neutrals, pulled toward the MOB navy rather than Tailwind's grey-blue. */
+  --color-slate-50: #f4f7fb;
+  --color-slate-100: #e8eef6;
+  --color-slate-200: #d3dfed;
+  --color-slate-300: #afc2db;
+  --color-slate-400: #7d94b5;
+  --color-slate-500: #5c7496;
+  --color-slate-600: #42587a;
+  --color-slate-700: #2d4262;
+  --color-slate-800: #19304c;
+  --color-slate-900: #0a243f;
+  --color-slate-950: #061829;
+
+  /* MOB green — the "Line of Credit" tick and their success badges. */
+  --color-emerald-50: #e6f7f3;
+  --color-emerald-100: #c4ebe2;
+  --color-emerald-200: #96dbcb;
+  --color-emerald-500: #01a685;
+  --color-emerald-600: #018d71;
+  --color-emerald-700: #016f5a;
+  --color-emerald-800: #015746;
+
+  /* MOB amber — the cart badge. Warmer and brighter than Tailwind's. */
+  --color-amber-50: #fff8e3;
+  --color-amber-100: #ffedb8;
+  --color-amber-200: #ffdf85;
+  --color-amber-500: #ffbd00;
+  --color-amber-600: #e5a800;
+  --color-amber-700: #a87c00;
+  --color-amber-800: #7d5c00;
+  --color-amber-900: #5e4500;
+}
+
 :root {
-  --background: #f6f7fb;
-  --foreground: #0f172a;
+  --background: #f4f7fb;
+  --foreground: #0a243f;
+  --brand: #0360e5;
+  --navy: #0a243f;
 }
 
 @theme inline {
@@ -13,7 +68,15 @@
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  /* Inter is what madoverbuildings.com uses; the rest is a fallback chain. */
+  font-family: var(--font-inter), -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+}
+
+/* MOB rounds generously — 12px on small things, 16px on cards. */
+@theme {
+  --radius-lg: 0.625rem;
+  --radius-xl: 0.75rem;
+  --radius-2xl: 1rem;
 }
 
 /* Cards and panels settle in rather than popping. */
@@ -25,12 +88,12 @@ body {
 
 /* The "waiting for a scan" pulse on the QR panel. */
 @keyframes halo {
-  0%, 100% { box-shadow: 0 0 0 0 rgb(16 185 129 / 0.35); }
-  50% { box-shadow: 0 0 0 14px rgb(16 185 129 / 0); }
+  0%, 100% { box-shadow: 0 0 0 0 rgb(1 166 133 / 0.35); }
+  50% { box-shadow: 0 0 0 14px rgb(1 166 133 / 0); }
 }
 .halo { animation: halo 2.4s ease-out infinite; }
 
 /* Scrollbars inside panels, kept quiet. */
 .thin-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
-.thin-scroll::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 999px; }
+.thin-scroll::-webkit-scrollbar-thumb { background: var(--color-slate-300); border-radius: 999px; }
 .thin-scroll::-webkit-scrollbar-track { background: transparent; }

@@ -256,7 +256,7 @@ export function ConnectPanel() {
                 {(data?.groups ?? []).map((g) => (
                   <li key={g.id ?? g.name} className="py-2">
                     {g.id ? (
-                      <Link href={`/groups/${g.id}`} className="text-slate-700 hover:text-indigo-600">
+                      <Link href={`/groups/${g.id}`} className="text-slate-700 hover:text-brand-600">
                         {g.name}
                       </Link>
                     ) : (
