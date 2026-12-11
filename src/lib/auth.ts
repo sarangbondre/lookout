@@ -3,6 +3,7 @@
 import { createClient, type SupportedStorage } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import { maybeOne } from "./db";
 
 export const ACCESS_COOKIE = "gw_at";
 export const REFRESH_COOKIE = "gw_rt";
@@ -21,6 +22,18 @@ function env() {
 }
 
 // Server-only admin client (service key). Never import this into client components.
+// The dashboard_users allowlist, read straight from Postgres. Returns the same
+// { data, error } shape the caller already handles, so sign-in behaviour does not
+// change while the rest of auth still runs through Supabase.
+async function dashboardUser(email: string) {
+  try {
+    const row = await maybeOne<{ email: string }>("select email from dashboard_users where email = $1", [email]);
+    return { data: row, error: null as { message: string } | null };
+  } catch (e) {
+    return { data: null, error: { message: e instanceof Error ? e.message : String(e) } };
+  }
+}
+
 export function adminDb() {
   const { url, key } = env();
   return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
@@ -63,7 +76,7 @@ function adminEmails() {
 export async function isAllowed(email: string) {
   const e = email.trim().toLowerCase();
   if (adminEmails().includes(e)) return true;
-  const { data, error } = await adminDb().from("dashboard_users").select("email").eq("email", e).maybeSingle();
+  const { data, error } = await dashboardUser(e);
   return !error && !!data;
 }
 

@@ -1,4 +1,4 @@
-import { createClient } from "@supabase/supabase-js";
+import { many, maybeOne } from "./db";
 import { DEMO_GROUPS, type Group, type Msg } from "./triage";
 
 // `media` says a file is attached and how to label it — never the file itself.
@@ -19,13 +19,21 @@ function senderName(name: string | null, phone: string | null, isTeam: boolean) 
   if (phone.length <= MAX_PHONE_DIGITS) return `+${phone}`;
   return `Member ·${phone.slice(-4)}`; // enough to tell members apart, without faking a number
 }
+type ThreadRow = {
+  wa_message_id: string;
+  sender_name: string | null;
+  sender_phone: string | null;
+  is_team: boolean;
+  body: string | null;
+  sent_at: Date;
+  media: unknown;
+};
+
 export type Thread = { id: string; name: string; owner: string | null; slaMinutes: number; canSend: boolean; messages: ThreadMsg[]; live: boolean };
 
 // One group with its last 100 messages, oldest first. Demo fallback mirrors loadGroups.
 export async function loadThread(id: string): Promise<Thread | null> {
-  const url = process.env.SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_KEY;
-  if (!url || !key) {
+  if (!process.env.DATABASE_URL) {
     const g = DEMO_GROUPS.find((x) => x.id === id);
     if (!g) return null;
     const now = Date.now();
@@ -37,20 +45,24 @@ export async function loadThread(id: string): Promise<Thread | null> {
       })),
     };
   }
-  const db = createClient(url, key);
-  const { data: g } = await db.from("groups").select("id, name, owner, sla_minutes, can_send").eq("id", id).maybeSingle();
+  const g = await maybeOne<{ id: string; name: string; owner: string | null; sla_minutes: number; can_send: boolean }>(
+    `select id, name, owner, sla_minutes, can_send from groups where id = $1`,
+    [id],
+  );
   if (!g) return null;
-  const { data: m } = await db
-    .from("messages").select("wa_message_id, sender_name, sender_phone, is_team, body, sent_at, media")
-    .eq("group_id", id).order("sent_at", { ascending: false }).limit(100);
+  const m = await many<ThreadRow>(
+    `select wa_message_id, sender_name, sender_phone, is_team, body, sent_at, media
+       from messages where group_id = $1 order by sent_at desc limit 100`,
+    [id],
+  );
   return {
     id: g.id, name: g.name, owner: g.owner, slaMinutes: g.sla_minutes, canSend: g.can_send !== false, live: true,
-    messages: (m ?? []).reverse().map((r) => ({
+    messages: m.reverse().map((r) => ({
       id: r.wa_message_id,
       sender: senderName(r.sender_name, r.sender_phone, r.is_team),
       isTeam: r.is_team,
       body: r.body ?? "",
-      at: r.sent_at,
+      at: new Date(r.sent_at).toISOString(),
       media: threadMedia(r.media),
     })),
   };
@@ -66,6 +78,15 @@ function threadMedia(raw: unknown): ThreadMedia | null {
   return { kind, name: d.fileName ?? null, bytes: typeof d.fileLength === "number" ? d.fileLength : null };
 }
 
+type BoardRow = {
+  group_id: string;
+  sender_name: string | null;
+  sender_phone: string | null;
+  is_team: boolean;
+  body: string | null;
+  sent_at: Date;
+};
+
 export type Loaded = { groups: Group[]; live: boolean; error?: string; notice?: string };
 
 // Ceiling on how many recent messages one dashboard load pulls. If a busy account
@@ -73,31 +94,28 @@ export type Loaded = { groups: Group[]; live: boolean; error?: string; notice?: 
 // so we say so rather than quietly showing the wrong thing.
 const MESSAGE_LIMIT = 10000;
 
-// Reads groups and recent messages from Supabase. Falls back to demo data when
-// SUPABASE_URL / SUPABASE_SERVICE_KEY are not set, so the dashboard always renders.
+// Reads groups and recent messages from the database. Falls back to demo data when
+// DATABASE_URL is not set, so the dashboard always renders.
 export async function loadGroups(): Promise<Loaded> {
-  const url = process.env.SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_KEY;
-  if (!url || !key) return { groups: DEMO_GROUPS, live: false };
+  if (!process.env.DATABASE_URL) return { groups: DEMO_GROUPS, live: false };
 
   try {
-    const db = createClient(url, key);
-    const since = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString();
     const [g, m] = await Promise.all([
-      db.from("groups").select("id, name, kind, owner, sla_minutes, muted, can_send").eq("muted", false).eq("archived", false),
-      db
-        .from("messages")
-        .select("group_id, sender_name, sender_phone, is_team, body, sent_at")
-        .gte("sent_at", since)
-        .order("sent_at", { ascending: false })
-        .limit(MESSAGE_LIMIT),
+      many<{ id: string; name: string; kind: string; owner: string | null; sla_minutes: number; can_send: boolean }>(
+        `select id, name, kind, owner, sla_minutes, can_send
+           from groups where muted = false and archived = false`,
+      ),
+      many<BoardRow>(
+        `select group_id, sender_name, sender_phone, is_team, body, sent_at
+           from messages where sent_at >= now() - interval '7 days'
+          order by sent_at desc limit $1`,
+        [MESSAGE_LIMIT],
+      ),
     ]);
-    if (g.error) throw new Error(g.error.message);
-    if (m.error) throw new Error(m.error.message);
 
     const now = Date.now();
     const byGroup = new Map<string, Msg[]>();
-    for (const r of m.data ?? []) {
+    for (const r of m) {
       const list = byGroup.get(r.group_id) ?? [];
       list.push({
         sender: senderName(r.sender_name, r.sender_phone, r.is_team),
@@ -107,7 +125,7 @@ export async function loadGroups(): Promise<Loaded> {
       });
       byGroup.set(r.group_id, list); // already newest first
     }
-    const groups: Group[] = (g.data ?? []).map((r) => ({
+    const groups: Group[] = g.map((r) => ({
       id: r.id,
       name: r.name,
       kind: r.kind === "internal" ? "internal" : "client",
@@ -116,7 +134,7 @@ export async function loadGroups(): Promise<Loaded> {
       slaMinutes: r.sla_minutes,
       messages: byGroup.get(r.id) ?? [],
     }));
-    const truncated = (m.data?.length ?? 0) >= MESSAGE_LIMIT;
+    const truncated = m.length >= MESSAGE_LIMIT;
     return {
       groups,
       live: true,
