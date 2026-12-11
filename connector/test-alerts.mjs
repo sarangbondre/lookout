@@ -1,25 +1,22 @@
-// Run: node test-alerts.mjs   (no WhatsApp or Supabase needed)
+// Run: node test-alerts.mjs   (no WhatsApp and no database needed)
 import assert from "node:assert/strict";
 import { runAlerts } from "./alerts.mjs";
 
 const mins = (n) => new Date(Date.now() - n * 60000).toISOString();
 
-function fakeDb(state) {
-  const table = (name) => {
-    const q = {
-      select: () => q,
-      eq: () => q,
-      gte: () => q,
-      order: () => q,
-      limit: () => q,
-      is: () => q,
-      then: (res) => res({ data: state[name], error: null }),
-      insert: async (row) => { state.inserted.push({ name, row }); return { error: null }; },
-      update: (row) => ({ eq: async (_c, id) => { state.updated.push({ name, row, id }); return { error: null }; } }),
-    };
-    return q;
+// Stands in for the database. The real one reads four tables and writes two
+// rows; this records what would have been written instead.
+function fakeIo(state) {
+  return {
+    load: async () => ({
+      groups: state.groups,
+      messages: state.messages,
+      alerts: state.alerts,
+      leaders: state.team_members,
+    }),
+    raise: async (groupId, reason) => { state.inserted.push({ row: { group_id: groupId, reason } }); },
+    resolve: async (alertId) => { state.updated.push({ id: alertId }); },
   };
-  return { from: table };
 }
 
 const base = () => ({
@@ -44,7 +41,7 @@ const silent = { log() {}, error: console.error };
 // 1. Escalation word raises one alert and one WhatsApp message; healthy groups do not.
 {
   const s = base(), sent = [];
-  await runAlerts({ sendMessage: async (jid, c) => sent.push({ jid, c }) }, fakeDb(s), silent);
+  await runAlerts({ sendMessage: async (jid, c) => sent.push({ jid, c }) }, silent, fakeIo(s));
   assert.equal(s.inserted.length, 1);
   assert.equal(s.inserted[0].row.group_id, "g1");
   assert.equal(sent.length, 1);
@@ -55,14 +52,14 @@ const silent = { log() {}, error: console.error };
 {
   const s = base(); s.alerts = [{ id: "a1", group_id: "g1" }];
   const sent = [];
-  await runAlerts({ sendMessage: async (j, c) => sent.push(c) }, fakeDb(s), silent);
+  await runAlerts({ sendMessage: async (j, c) => sent.push(c) }, silent, fakeIo(s));
   assert.equal(s.inserted.length, 0);
   assert.equal(sent.length, 0);
 }
 // 3. Group recovers (team replied): open alert is resolved.
 {
   const s = base(); s.alerts = [{ id: "a3", group_id: "g3" }];
-  await runAlerts({ sendMessage: async () => {} }, fakeDb(s), silent);
+  await runAlerts({ sendMessage: async () => {} }, silent, fakeIo(s));
   assert.equal(s.updated.length, 1);
   assert.equal(s.updated[0].id, "a3");
 }
@@ -70,7 +67,7 @@ const silent = { log() {}, error: console.error };
 {
   const s = base();
   s.messages = [{ group_id: "g2", is_team: false, body: "Any update?", sent_at: mins(130) }];
-  await runAlerts({ sendMessage: async () => {} }, fakeDb(s), silent);
+  await runAlerts({ sendMessage: async () => {} }, silent, fakeIo(s));
   assert.equal(s.inserted.length, 1);
   assert.equal(s.inserted[0].row.group_id, "g2");
 }

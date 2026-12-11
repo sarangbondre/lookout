@@ -1,14 +1,28 @@
-// Read-only check of the cloud tables. Run: node --env-file=.env check-cloud.mjs
-import { createClient } from "@supabase/supabase-js";
-const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY, { auth: { persistSession: false } });
-for (const t of ["wa_session", "connector_status", "connector_commands", "dashboard_users"]) {
-  const { count, error } = await db.from(t).select("*", { head: true, count: "exact" });
-  console.log(`${t}: ${error ? "ERROR " + error.message : count + " rows"}`);
+// Read-only check of the tables the connector needs, and what state it is in.
+// Run: node --env-file-if-exists=.env check-cloud.mjs
+import { one, maybeOne, close } from "./db.mjs";
+
+for (const t of ["wa_session", "connector_status", "connector_commands", "dashboard_users", "users", "sessions"]) {
+  try {
+    // The table name is from the list above, never from input.
+    const { n } = await one(`select count(*)::int as n from ${t}`);
+    console.log(`${t}: ${n} rows`);
+  } catch (e) {
+    console.log(`${t}: ERROR ${e.message}`);
+  }
 }
-const { data: creds } = await db.from("wa_session").select("key, updated_at").eq("key", "creds").maybeSingle();
-console.log("login stored in Supabase:", creds ? `yes (updated ${creds.updated_at})` : "no");
-const { data: st, error } = await db.from("connector_status").select("status, host, phone, heartbeat_at, messages_stored, last_error").eq("id", 1).maybeSingle();
-if (!error) console.log("connector status:", JSON.stringify(st));
-const since = new Date(Date.now() - 60 * 60 * 1000).toISOString();
-const { data: msgs } = await db.from("messages").select("is_team, body, sent_at").gte("sent_at", since).order("sent_at", { ascending: false }).limit(5);
-console.log("messages in the last hour:", (msgs ?? []).map((m) => `${m.sent_at.slice(11, 16)} ${m.is_team ? "team" : "client"}: ${m.body.slice(0, 40)}`));
+
+const creds = await maybeOne(`select key, updated_at from wa_session where key = 'creds'`).catch(() => null);
+console.log("login stored in the database:", creds ? `yes (updated ${creds.updated_at})` : "no");
+
+const st = await maybeOne(
+  `select status, host, phone, heartbeat_at, messages_stored, last_error from connector_status where id = 1`,
+).catch(() => null);
+if (st) console.log("connector status:", JSON.stringify(st));
+
+const recent = await one(
+  `select count(*)::int as n from messages where sent_at >= now() - interval '1 hour'`,
+).catch(() => ({ n: "?" }));
+console.log(`messages in the last hour: ${recent.n}`);
+
+await close();

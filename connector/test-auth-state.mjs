@@ -1,49 +1,33 @@
 // Run: node test-auth-state.mjs
 // Checks that the WhatsApp login survives a round trip through the database store.
 import { initAuthCreds } from "@whiskeysockets/baileys";
-import { useSupabaseAuthState, clearSupabaseAuthState } from "./supabase-auth-state.mjs";
+import { useAuthState, clearAuthState } from "./pg-auth-state.mjs";
 
-// Minimal in-memory stand-in for the parts of the Supabase client we use.
-function fakeDb() {
-  const rows = new Map(); // key -> value (stored as plain JSON, like jsonb)
-  const table = () => {
-    const q = { filters: [] };
-    const api = {
-      select: () => api,
-      eq: (col, v) => (q.filters.push((r) => r[col] === v), api),
-      in: (col, vs) => (q.filters.push((r) => vs.includes(r[col])), api),
-      neq: (col, v) => (q.filters.push((r) => r[col] !== v), api),
-      maybeSingle: async () => {
-        const hit = [...rows].map(([key, value]) => ({ key, value })).find((r) => q.filters.every((f) => f(r)));
-        return { data: hit ? { value: hit.value } : null, error: null };
-      },
-      then: (resolve) => {
-        const data = [...rows].map(([key, value]) => ({ key, value })).filter((r) => q.filters.every((f) => f(r)));
-        if (q.del) for (const r of data) rows.delete(r.key);
-        resolve({ data, error: null });
-      },
-      upsert: async (input) => {
-        for (const r of [].concat(input)) rows.set(r.key, JSON.parse(JSON.stringify(r.value)));
-        return { error: null };
-      },
-      delete: () => ((q.del = true), api),
-    };
-    return api;
+// Minimal in-memory stand-in for where the login is kept, so the round trip can
+// be checked without a database.
+function fakeIo() {
+  const rows = new Map(); // key -> value, held as plain JSON like jsonb would
+  return {
+    read: async (key) => (rows.has(key) ? rows.get(key) : null),
+    readMany: async (keys) => keys.filter((k) => rows.has(k)).map((k) => ({ key: k, value: rows.get(k) })),
+    write: async (list) => { for (const r of list) rows.set(r.key, JSON.parse(JSON.stringify(r.value))); },
+    remove: async (keys) => { for (const k of keys) rows.delete(k); },
+    clear: async () => rows.clear(),
+    size: () => rows.size,
   };
-  return { from: () => table(), rows };
 }
 
 let failed = 0;
 const ok = (c, m) => { console.log(`${c ? "PASS" : "FAIL"} ${m}`); if (!c) failed++; };
 const same = (a, b) => Buffer.from(a).equals(Buffer.from(b));
 
-const db = fakeDb();
-const first = await useSupabaseAuthState(db);
+const db = fakeIo();
+const first = await useAuthState(db);
 ok(!first.state.creds.me, "fresh store starts with new, unlinked credentials");
 first.state.creds.me = { id: "919999999999:1@s.whatsapp.net", name: "Company" };
 await first.saveCreds();
 
-const second = await useSupabaseAuthState(db);
+const second = await useAuthState(db);
 ok(second.state.creds.me?.id === "919999999999:1@s.whatsapp.net", "linked account survives a restart");
 ok(same(second.state.creds.noiseKey.private, first.state.creds.noiseKey.private), "binary keys survive a restart byte for byte");
 ok(Buffer.isBuffer(second.state.creds.signedIdentityKey.public), "binary keys come back as Buffers");
@@ -59,9 +43,9 @@ ok(same(pre["7"].private, key), "pre-keys round-trip");
 await second.state.keys.set({ "pre-key": { "7": null } });
 ok(Object.keys(await second.state.keys.get("pre-key", ["7"])).length === 0, "setting a key to null deletes it");
 
-await clearSupabaseAuthState(db);
-ok(db.rows.size === 0, "relink clears the whole login");
-const third = await useSupabaseAuthState(db);
+await clearAuthState(db);
+ok(db.size() === 0, "relink clears the whole login");
+const third = await useAuthState(db);
 ok(!third.state.creds.me, "after clearing, a new QR login starts fresh");
 ok(initAuthCreds().noiseKey.private.length === first.state.creds.noiseKey.private.length, "fresh creds have the expected shape");
 

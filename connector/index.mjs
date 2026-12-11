@@ -10,14 +10,14 @@ import makeWASocket, {
   DisconnectReason,
   fetchLatestBaileysVersion,
 } from "@whiskeysockets/baileys";
-import { createClient } from "@supabase/supabase-js";
 import qrcode from "qrcode-terminal";
 import pino from "pino";
 import os from "node:os";
 import { runAlerts } from "./alerts.mjs";
 import { writeQrFile, clearQrFile, qrSvg } from "./qr-file.mjs";
 import { startControlServer } from "./control.mjs";
-import { useSupabaseAuthState, clearSupabaseAuthState } from "./supabase-auth-state.mjs";
+import { useAuthState, clearAuthState } from "./pg-auth-state.mjs";
+import { many, maybeOne, one, run, upsertMany } from "./db.mjs";
 import { digits, textOf, mediaOf, usableHistory, historyRows } from "./history.mjs";
 import { selfIds, sendability } from "./sending.mjs";
 import { appendFileSync, existsSync, rmSync } from "node:fs";
@@ -38,7 +38,7 @@ if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) {
   console.error("Set SUPABASE_URL and SUPABASE_SERVICE_KEY (in connector/.env, or in your host's settings)");
   process.exit(1);
 }
-const db = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, { auth: { persistSession: false } });
+
 const log = pino({ level: "warn" });
 const HOST = process.env.RAILWAY_SERVICE_NAME ? `Railway (${process.env.RAILWAY_ENVIRONMENT_NAME ?? "cloud"})` : os.hostname();
 
@@ -101,8 +101,15 @@ async function publishNow() {
     host: HOST,
     heartbeat_at: new Date().toISOString(),
   };
-  const { error } = await db.from("connector_status").upsert(row, { onConflict: "id" });
-  if (error) process.stderr.write(`status publish failed: ${error.message}\n`);
+  try {
+    await upsertMany("connector_status", [row], {
+      conflict: "id",
+      update: Object.keys(row).filter((k) => k !== "id"),
+      json: ["groups", "log"],
+    });
+  } catch (e) {
+    process.stderr.write(`status publish failed: ${e.message}\n`);
+  }
 }
 function setState(patch) {
   Object.assign(state, patch);
@@ -129,18 +136,28 @@ process.on("exit", (code) => { try { appendFileSync(LOG_FILE, `${new Date().toIS
 
 // ---------- WhatsApp login storage ----------
 async function detectCloudTables() {
-  const checks = await Promise.all(
-    ["wa_session", "connector_status", "connector_commands"].map((t) => db.from(t).select("*", { head: true, count: "exact" }).limit(1)),
-  );
-  const missing = checks.find((c) => c.error);
-  if (missing) {
-    console.error(
-      `Cloud tables not found (${missing.error.message}). Run supabase/002_cloud.sql in the Supabase SQL Editor. ` +
-        "Until then the login is kept on this machine and the hosted Connect page can't see this connector.",
+  // Asked of the catalogue rather than by querying each table, so a table that
+  // exists but happens to be empty is not mistaken for one that is missing.
+  const wanted = ["wa_session", "connector_status", "connector_commands"];
+  try {
+    const found = await many(
+      `select table_name from information_schema.tables
+        where table_schema = 'public' and table_name = any($1)`,
+      [wanted],
     );
+    const missing = wanted.filter((t) => !found.some((r) => r.table_name === t));
+    if (missing.length) {
+      console.error(
+        `Database tables not found (${missing.join(", ")}). Apply the files in supabase/ to your database. ` +
+          "Until then the login is kept on this machine and the Connect page can't see this connector.",
+      );
+      return false;
+    }
+    return true;
+  } catch (e) {
+    console.error(`Could not reach the database (${e.message}).`);
     return false;
   }
-  return true;
 }
 
 async function openAuthStore() {
@@ -148,17 +165,17 @@ async function openAuthStore() {
     const { state: auth, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
     return { auth, saveCreds, clear: async () => rmSync(AUTH_DIR, { recursive: true, force: true }) };
   }
-  const store = await useSupabaseAuthState(db);
+  const store = await useAuthState();
   // First run in the cloud setup: copy an existing login from this machine so no rescan is needed.
   if (!store.state.creds.me && existsSync(path.join(AUTH_DIR, "creds.json"))) {
-    console.log("Moving the existing WhatsApp login from this Mac into Supabase...");
+    console.log("Moving the existing WhatsApp login from this Mac into the database...");
     const local = await useMultiFileAuthState(AUTH_DIR);
     const result = await migrateAuthState({ from: local.state, to: store.state, verify: false, skipExisting: false });
     await store.saveCreds();
     const copied = Object.values(result.counts).reduce((a, b) => a + b, 0);
     console.log(`Login moved (${copied} keys). The phone stays linked.`);
   }
-  return { auth: store.state, saveCreds: store.saveCreds, clear: () => clearSupabaseAuthState(db) };
+  return { auth: store.state, saveCreds: store.saveCreds, clear: () => clearAuthState() };
 }
 
 // ---------- Groups and messages ----------
@@ -179,24 +196,25 @@ const MIN_MANUAL_SYNC_MS = 15 * 1000;
 const RATE_LIMIT_PAUSE_MS = 5 * 60 * 1000;
 
 async function loadTeam() {
-  const { data } = await db.from("team_members").select("phone");
-  teamPhones = new Set((data ?? []).map((t) => t.phone.replace(/\D/g, "")));
+  const rows = await many(`select phone from team_members`);
+  teamPhones = new Set(rows.map((t) => t.phone.replace(/\D/g, "")));
 }
 
 async function setNumberStatus(status, phone) {
-  const row = { label: NUMBER_LABEL, status, ...(phone ? { phone } : {}) };
-  if (numberId) {
-    await db.from("wa_numbers").update(row).eq("id", numberId);
-  } else {
-    const { data: existing } = await db.from("wa_numbers").select("id").eq("label", NUMBER_LABEL).limit(1).maybeSingle();
-    if (existing) {
-      numberId = existing.id;
-      await db.from("wa_numbers").update(row).eq("id", numberId);
-    } else {
-      const { data } = await db.from("wa_numbers").insert(row).select("id").single();
-      numberId = data?.id ?? null;
-    }
+  if (!numberId) {
+    const existing = await maybeOne(`select id from wa_numbers where label = $1 limit 1`, [NUMBER_LABEL]);
+    numberId = existing
+      ? existing.id
+      : (await one(`insert into wa_numbers (label, status, phone) values ($1, $2, $3) returning id`,
+                   [NUMBER_LABEL, status, phone ?? null])).id;
+    if (!existing) return; // the insert above already carries this status
   }
+  // The phone number is only written when we have one: a reconnect should not
+  // blank out the number that is already on the row.
+  await run(
+    `update wa_numbers set label = $2, status = $3, phone = coalesce($4, phone) where id = $1`,
+    [numberId, NUMBER_LABEL, status, phone ?? null],
+  );
 }
 const saveNumberStatus = (s, phone) =>
   setNumberStatus(s, phone).catch((e) => console.error("status update failed:", e.message));
@@ -221,12 +239,11 @@ async function syncGroups({ manual = false } = {}) {
       ...sendability(g, me),
     }));
     if (rows.length) {
-      // ignoreDuplicates keeps owner / SLA / kind edits made in the web app.
-      const up = await db.from("groups").upsert(rows, { onConflict: "wa_group_id", ignoreDuplicates: true });
-      if (up.error) throw new Error(up.error.message);
-      const { data } = await db.from("groups").select("id, wa_group_id, name, announce, can_send");
-      for (const g of data ?? []) groupIds.set(g.wa_group_id, g.id);
-      const known = new Map((data ?? []).map((g) => [g.wa_group_id, g]));
+      // Conflicts are ignored so owner / SLA / kind edits made in the web app survive.
+      await upsertMany("groups", rows, { conflict: "wa_group_id" });
+      const data = await many(`select id, wa_group_id, name, announce, can_send from groups`);
+      for (const g of data) groupIds.set(g.wa_group_id, g.id);
+      const known = new Map(data.map((g) => [g.wa_group_id, g]));
       // Name and posting rights come from WhatsApp, so an existing row is corrected
       // when they change there — unlike kind / owner / SLA, which the user owns.
       for (const g of Object.values(all)) {
@@ -235,7 +252,10 @@ async function syncGroups({ manual = false } = {}) {
         const was = known.get(g.id);
         const now = { name: g.subject, ...sendability(g, me) };
         const changed = !was || ["name", "announce", "can_send"].some((k) => was[k] !== now[k]);
-        if (changed) await db.from("groups").update(now).eq("id", id);
+        if (changed) {
+          await run(`update groups set name = $2, announce = $3, can_send = $4 where id = $1`,
+                    [id, now.name, now.announce, now.can_send]);
+        }
       }
     }
     setState({
@@ -277,7 +297,7 @@ async function applyGroupUpdates(updates) {
     if (!id) continue; // unknown group: the next sync picks it up
     const known = state.groups.find((g) => g.id === id);
     if (known && known.name === u.subject) continue;
-    await db.from("groups").update({ name: u.subject }).eq("id", id);
+    await run(`update groups set name = $2 where id = $1`, [id, u.subject]);
     if (known) { known.name = u.subject; publish(); }
   }
 }
@@ -289,11 +309,12 @@ async function storeMessage(s, m) {
   if (!groupId) {
     const meta = await s.groupMetadata(jid).catch(() => null);
     if (!meta) return;
-    const { data } = await db
-      .from("groups")
-      .upsert({ wa_number_id: numberId, wa_group_id: jid, name: meta.subject }, { onConflict: "wa_group_id" })
-      .select("id")
-      .single();
+    const data = await one(
+      `insert into groups (wa_number_id, wa_group_id, name) values ($1, $2, $3)
+       on conflict (wa_group_id) do update set name = excluded.name
+       returning id`,
+      [numberId, jid, meta.subject],
+    );
     groupId = data?.id;
     if (!groupId) return;
     groupIds.set(jid, groupId);
@@ -304,19 +325,27 @@ async function storeMessage(s, m) {
   const sender = digits(m.key.participant || m.participant || "");
   const isTeam = m.key.fromMe || teamPhones.has(sender);
   const ts = Number(m.messageTimestamp?.toString?.() ?? m.messageTimestamp ?? Date.now() / 1000);
-  const { error } = await db.from("messages").upsert(
-    {
-      group_id: groupId,
-      wa_message_id: m.key.id,
-      sender_name: m.pushName ?? null,
-      sender_phone: sender || null,
-      is_team: isTeam,
-      body,
-      media: mediaOf(m),
-      sent_at: new Date(ts * 1000).toISOString(),
-    },
-    { onConflict: "wa_message_id", ignoreDuplicates: true },
-  );
+  let error = null;
+  try {
+    await upsertMany(
+      "messages",
+      [
+        {
+          group_id: groupId,
+          wa_message_id: m.key.id,
+          sender_name: m.pushName ?? null,
+          sender_phone: sender || null,
+          is_team: isTeam,
+          body,
+          media: mediaOf(m),
+          sent_at: new Date(ts * 1000).toISOString(),
+        },
+      ],
+      { conflict: "wa_message_id", json: ["media"] },
+    );
+  } catch (e) {
+    error = e;
+  }
   if (error) {
     setState({ lastError: `Saving a message failed: ${error.message}` });
     console.error("store failed:", error.message);
@@ -351,8 +380,9 @@ async function storeArchived(chats) {
   for (const c of rows) {
     const id = groupIds.get(c.id);
     if (!id) continue;
-    const { error } = await db.from("groups").update({ archived: c.archive }).eq("id", id).eq("archived", !c.archive);
-    if (!error) changed++;
+    const n = await run(`update groups set archived = $2 where id = $1 and archived = $3`,
+                        [id, c.archive, !c.archive]).catch(() => 0);
+    changed += n;
   }
   return changed;
 }
@@ -365,17 +395,18 @@ async function storeHistory(messages, chats = []) {
   // want of one. Group names come from the history's own chat list when we have it.
   const jids = new Set(usable.map((u) => u.jid));
   if ([...jids].some((j) => !groupIds.has(j))) {
-    const { data } = await db.from("groups").select("id, wa_group_id");
-    for (const g of data ?? []) groupIds.set(g.wa_group_id, g.id);
+    const data = await many(`select id, wa_group_id from groups`);
+    for (const g of data) groupIds.set(g.wa_group_id, g.id);
   }
   const missing = [...jids].filter((j) => !groupIds.has(j));
   if (missing.length) {
     const names = new Map((chats ?? []).map((c) => [c.id, c.name ?? c.subject]));
     const rows = missing.map((j) => ({ wa_number_id: numberId, wa_group_id: j, name: names.get(j) ?? j.split("@")[0] }));
-    const up = await db.from("groups").upsert(rows, { onConflict: "wa_group_id", ignoreDuplicates: true });
-    if (up.error) console.error("history: adding groups failed:", up.error.message);
-    const { data } = await db.from("groups").select("id, wa_group_id").in("wa_group_id", missing);
-    for (const g of data ?? []) groupIds.set(g.wa_group_id, g.id);
+    await upsertMany("groups", rows, { conflict: "wa_group_id" }).catch((e) =>
+      console.error("history: adding groups failed:", e.message),
+    );
+    const data = await many(`select id, wa_group_id from groups where wa_group_id = any($1)`, [missing]);
+    for (const g of data) groupIds.set(g.wa_group_id, g.id);
     scheduleSync(5000); // pick up proper names and membership on the next sync
   }
 
@@ -385,15 +416,18 @@ async function storeHistory(messages, chats = []) {
   let saved = 0;
   for (let i = 0; i < rows.length; i += HISTORY_CHUNK) {
     const chunk = rows.slice(i, i + HISTORY_CHUNK);
-    const { error } = await db.from("messages").upsert(chunk, {
-      onConflict: "wa_message_id",
-      // Not ignoring duplicates: a re-sync then backfills `media` on rows saved before
-      // it existed. Every column here is read from the same message, so nothing is lost.
-      ignoreDuplicates: false,
-    });
-    if (error) {
-      setState({ lastError: `Saving history failed: ${error.message}` });
-      console.error("history chunk failed:", error.message);
+    try {
+      // Conflicts update rather than being ignored: a re-sync then backfills `media`
+      // on rows saved before it existed. Every column here is read from the same
+      // message, so nothing is lost by overwriting.
+      await upsertMany("messages", chunk, {
+        conflict: "wa_message_id",
+        update: ["sender_name", "sender_phone", "is_team", "body", "media", "sent_at"],
+        json: ["media"],
+      });
+    } catch (e) {
+      setState({ lastError: `Saving history failed: ${e.message}` });
+      console.error("history chunk failed:", e.message);
       break;
     }
     saved += chunk.length;
@@ -472,7 +506,7 @@ async function start() {
       scheduleSync(1000);
       if (ALERTS_ENABLED === "true") {
         clearInterval(alertTimer);
-        alertTimer = setInterval(() => runAlerts(s, db).catch(console.error), 60 * 1000);
+        alertTimer = setInterval(() => runAlerts(s).catch(console.error), 60 * 1000);
         console.log("Leadership alerts on (checked every minute)");
       }
     }
@@ -540,8 +574,8 @@ const defaultName = (d, id) => {
 };
 
 async function countArchived() {
-  const { count } = await db.from("groups").select("id", { count: "exact", head: true }).eq("archived", true);
-  return count ?? 0;
+  const row = await one(`select count(*)::int as n from groups where archived = true`);
+  return row.n;
 }
 
 const actions = {
@@ -568,12 +602,7 @@ const actions = {
     if (!groupId || !body) throw new Error("Nothing to send");
     if (body.length > 4000) throw new Error("Message is too long");
     if (!sock || state.status !== "connected") throw new Error("WhatsApp is not linked right now");
-    const { data: g, error } = await db
-      .from("groups")
-      .select("wa_group_id, name, can_send")
-      .eq("id", groupId)
-      .maybeSingle();
-    if (error) throw new Error(error.message);
+    const g = await maybeOne(`select wa_group_id, name, can_send from groups where id = $1`, [groupId]);
     if (!g?.wa_group_id) throw new Error("That group isn't on this WhatsApp number");
     if (g.can_send === false) throw new Error("Only admins can post in that group");
     await sock.sendMessage(g.wa_group_id, { text: body });
@@ -586,12 +615,7 @@ const actions = {
   media: async ({ messageId } = {}) => {
     if (!messageId) throw new Error("No message given");
     if (!sock || state.status !== "connected") throw new Error("WhatsApp is not linked right now");
-    const { data: m, error } = await db
-      .from("messages")
-      .select("media, body")
-      .eq("wa_message_id", messageId)
-      .maybeSingle();
-    if (error) throw new Error(error.message);
+    const m = await maybeOne(`select media, body from messages where wa_message_id = $1`, [messageId]);
     const d = m?.media;
     if (!d) {
       // Normal, not a fault: messages stored before media descriptors existed, and
@@ -627,8 +651,7 @@ const actions = {
   icon: async ({ groupId } = {}) => {
     if (!groupId) throw new Error("No group given");
     if (!sock || state.status !== "connected") throw new Error("WhatsApp is not linked right now");
-    const { data: g, error } = await db.from("groups").select("wa_group_id").eq("id", groupId).maybeSingle();
-    if (error) throw new Error(error.message);
+    const g = await maybeOne(`select wa_group_id from groups where id = $1`, [groupId]);
     if (!g?.wa_group_id) throw new Error("That group isn't on this WhatsApp number");
 
     // "preview" is the small version: a list of avatars should not pull full-size images.
@@ -682,22 +705,18 @@ async function pollCommands() {
   if (!cloud || polling) return;
   polling = true;
   try {
-    const { data, error } = await db
-      .from("connector_commands")
-      .select("*") // "*" so this still works before 003_reply.sql adds payload
-      .is("done_at", null)
-      .order("created_at")
-      .limit(5);
-    if (error) return;
-    for (const cmd of data ?? []) {
-      // Claim it first so a command never runs twice.
-      const { data: claimed } = await db
-        .from("connector_commands")
-        .update({ done_at: new Date().toISOString(), result: "running" })
-        .eq("id", cmd.id)
-        .is("done_at", null)
-        .select("id");
-      if (!claimed?.length) continue;
+    const data = await many(
+      `select * from connector_commands where done_at is null order by created_at limit 5`,
+    ).catch(() => []);
+    for (const cmd of data) {
+      // Claim it first so a command never runs twice. The update only matches a
+      // command nobody has claimed, so two connectors cannot both take it.
+      const claimed = await run(
+        `update connector_commands set done_at = now(), result = 'running'
+          where id = $1 and done_at is null`,
+        [cmd.id],
+      );
+      if (!claimed) continue;
       let result;
       try {
         const r = await actions[cmd.action]?.(cmd.payload ?? undefined);
@@ -710,7 +729,7 @@ async function pollCommands() {
       } catch (e) {
         result = `Failed: ${e.message}`;
       }
-      await db.from("connector_commands").update({ result, done_at: new Date().toISOString() }).eq("id", cmd.id);
+      await run(`update connector_commands set result = $2, done_at = now() where id = $1`, [cmd.id, result]);
     }
   } finally {
     polling = false;
@@ -724,7 +743,7 @@ cloud = await detectCloudTables().catch(() => false);
 
 // Only one connector may use the WhatsApp login at a time (two would knock each other off).
 async function otherConnectorAlive() {
-  const { data } = await db.from("connector_status").select("status, host, heartbeat_at").eq("id", 1).maybeSingle();
+  const data = await maybeOne(`select status, host, heartbeat_at from connector_status where id = 1`);
   if (!data?.heartbeat_at || data.status === "offline" || data.host === HOST) return null;
   return Date.now() - new Date(data.heartbeat_at).getTime() < 45 * 1000 ? data.host : null;
 }
@@ -739,7 +758,9 @@ if (cloud && process.env.ALLOW_SECOND_CONNECTOR !== "true") {
 
 if (cloud) {
   // Old commands from before this start are stale: drop them.
-  await db.from("connector_commands").update({ done_at: new Date().toISOString(), result: "Skipped (connector restarted)" }).is("done_at", null);
+  await run(
+    `update connector_commands set done_at = now(), result = 'Skipped (connector restarted)' where done_at is null`,
+  );
   setInterval(() => publishNow().catch(() => {}), 10 * 1000); // heartbeat
   setInterval(() => pollCommands().catch(() => {}), 3 * 1000);
   publish();

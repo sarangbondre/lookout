@@ -1,6 +1,7 @@
 // Leadership alerts. Mirrors the rules in src/lib/triage.ts.
 // One WhatsApp message per group per incident: a new alert is raised only when the
 // group turns critical and no unresolved alert exists. It resolves when the group recovers.
+import { many, run } from "./db.mjs";
 
 const ESCALATION =
   /\b(urgent|asap|escalat\w*|outage|down|not working|broken|refund|legal|cancel\w*|angry|unacceptable|critical|blocker)\b/i;
@@ -19,39 +20,64 @@ function assess(slaMinutes, messages /* newest first: {isTeam, body, at} */, now
   return { severity: "ok", reason: "" };
 }
 
-export async function runAlerts(sock, db, log = console) {
+/**
+ * Everything that touches the database, kept in one place and passed in, so the
+ * rules above can be tested on their own. A test supplies its own version of
+ * this; nothing else here knows that a database exists.
+ */
+export const databaseIo = {
+  async load() {
+    const [groups, messages, alerts, leaders] = await Promise.all([
+      // Archived and announce-only groups are left out deliberately. Waking
+      // leadership about a group nobody is allowed to reply in is pure noise,
+      // and the board already stops flagging those.
+      many(`select id, name, owner, sla_minutes from groups
+             where muted = false and archived = false and can_send = true`),
+      many(`select group_id, is_team, body, sent_at from messages
+             where sent_at >= now() - interval '7 days'
+             order by sent_at desc limit 5000`),
+      many(`select id, group_id from alerts where resolved_at is null`),
+      many(`select phone from team_members where role = 'leadership'`),
+    ]);
+    return { groups, messages, alerts, leaders };
+  },
+  raise: (groupId, reason) =>
+    run(`insert into alerts (group_id, severity, reason) values ($1, 'critical', $2)`, [groupId, reason]),
+  resolve: (alertId) => run(`update alerts set resolved_at = now() where id = $1`, [alertId]),
+};
+
+export async function runAlerts(sock, log = console, io = databaseIo) {
   const now = Date.now();
-  const since = new Date(now - 7 * 24 * 3600 * 1000).toISOString();
-  const [g, m, a, t] = await Promise.all([
-    db.from("groups").select("id, name, owner, sla_minutes").eq("muted", false),
-    db.from("messages").select("group_id, is_team, body, sent_at").gte("sent_at", since)
-      .order("sent_at", { ascending: false }).limit(5000),
-    db.from("alerts").select("id, group_id").is("resolved_at", null),
-    db.from("team_members").select("phone").eq("role", "leadership"),
-  ]);
-  if (g.error || m.error || a.error || t.error) {
-    log.error("alerts: query failed", g.error?.message || m.error?.message || a.error?.message || t.error?.message);
+  let data;
+  try {
+    data = await io.load();
+  } catch (e) {
+    log.error("alerts: query failed", e.message);
     return;
   }
 
   const byGroup = new Map();
-  for (const r of m.data ?? []) {
+  for (const r of data.messages) {
     const list = byGroup.get(r.group_id) ?? [];
     list.push({ isTeam: r.is_team, body: r.body ?? "", at: new Date(r.sent_at).getTime() });
     byGroup.set(r.group_id, list);
   }
-  const open = new Map((a.data ?? []).map((x) => [x.group_id, x.id]));
-  const leaders = (t.data ?? []).map((x) => x.phone.replace(/\D/g, "")).filter(Boolean);
+  const open = new Map(data.alerts.map((x) => [x.group_id, x.id]));
+  const leaders = data.leaders.map((x) => x.phone.replace(/\D/g, "")).filter(Boolean);
 
-  for (const grp of g.data ?? []) {
+  for (const grp of data.groups) {
     const res = assess(grp.sla_minutes, byGroup.get(grp.id) ?? [], now);
     const openId = open.get(grp.id);
 
     if (res.severity === "ok" && openId) {
-      await db.from("alerts").update({ resolved_at: new Date().toISOString() }).eq("id", openId);
+      await io.resolve(openId);
     } else if (res.severity === "critical" && !openId) {
-      const { error } = await db.from("alerts").insert({ group_id: grp.id, severity: "critical", reason: res.reason });
-      if (error) { log.error("alerts: insert failed", error.message); continue; }
+      try {
+        await io.raise(grp.id, res.reason);
+      } catch (e) {
+        log.error("alerts: insert failed", e.message);
+        continue;
+      }
       const text = `Lookout: ${grp.name} needs attention\n${res.reason}\nOwner: ${grp.owner ?? "Unassigned"}`;
       for (const phone of leaders) {
         await sock.sendMessage(`${phone}@s.whatsapp.net`, { text }).catch((e) =>

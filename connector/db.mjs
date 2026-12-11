@@ -80,3 +80,59 @@ export async function close() {
   if (shared) await shared.end();
   shared = null;
 }
+
+// Postgres refuses a statement with more than 65535 parameters. Rows are written
+// in batches small enough that a wide row cannot reach it.
+const MAX_PARAMS = 30000;
+
+/**
+ * Insert many rows in one statement, optionally resolving conflicts.
+ *
+ * This exists because the connector writes rows in batches of hundreds and
+ * doing that one statement at a time is slow enough to matter during a history
+ * sync. It is not a general query builder: it writes one INSERT, and anything
+ * more involved should be written as SQL where it is used.
+ *
+ *   conflict: the column that collides, e.g. "wa_message_id"
+ *   update:   columns to overwrite when it does. Omit to ignore duplicates.
+ *   json:     columns held as jsonb. Name them: the driver turns a JavaScript
+ *             array into a Postgres array, which a jsonb column rejects, and an
+ *             object into JSON, which it accepts — so the two would behave
+ *             differently for no visible reason.
+ *
+ * Column names come from the caller's own object keys, never from anything
+ * read off the network, and are quoted here regardless.
+ */
+export async function upsertMany(table, rows, { conflict, update = null, json = [] } = {}) {
+  if (!rows?.length) return 0;
+
+  // One column list for every row, so a row that omits a key still lines up.
+  const columns = [...new Set(rows.flatMap((r) => Object.keys(r)))];
+  if (!columns.length) return 0;
+  const quoted = columns.map((c) => `"${c.replace(/"/g, '""')}"`);
+
+  const perStatement = Math.max(1, Math.floor(MAX_PARAMS / columns.length));
+  let written = 0;
+
+  for (let start = 0; start < rows.length; start += perStatement) {
+    const batch = rows.slice(start, start + perStatement);
+    const values = [];
+    const tuples = batch.map((row) => {
+      const slots = columns.map((c) => {
+        const v = row[c] ?? null;
+        values.push(json.includes(c) && v !== null ? JSON.stringify(v) : v);
+        return `$${values.length}`;
+      });
+      return `(${slots.join(", ")})`;
+    });
+
+    let sql = `insert into ${table} (${quoted.join(", ")}) values ${tuples.join(", ")}`;
+    if (conflict) {
+      sql += update?.length
+        ? ` on conflict ("${conflict}") do update set ${update.map((c) => `"${c}" = excluded."${c}"`).join(", ")}`
+        : ` on conflict ("${conflict}") do nothing`;
+    }
+    written += await run(sql, values);
+  }
+  return written;
+}
